@@ -3,11 +3,25 @@ from __future__ import annotations
 from entities.ai_observations.payload import parse_manual_ai_payload, validate_manual_ai_response
 from entities.ai_observations.brand_attribution import alias_mentions_in_answers, crawl_alias_evidence, load_brand_aliases
 from entities.ai_observations.source import load_manual_ai_source as load_saved_manual_ai_source
+from entities.ai_observations.prompts import manual_ai_default_prompt
+from entities.interpretation.provenance import attach_analysis_provenance
+from services.domain_company import infer_company_name
 from db.sqlite import connect_sqlite
 from pathlib import Path
 
 def load_manual_ai_source(db_path: str | Path, domain: str) -> dict:
-    return load_saved_manual_ai_source(db_path, domain)
+    # Import lazily: manual_ai_analysis imports this package's attribution
+    # helpers, while package initialization exposes report_data to workflows.
+    from entities.interpretation.manual_ai_analysis import DEFAULT_ANALYSIS_SYSTEM_PROMPT
+
+    return load_saved_manual_ai_source(
+        db_path,
+        domain,
+        prompt_factory=lambda prompt_domain, phase, state: manual_ai_default_prompt(
+            prompt_domain, phase, state, infer_company_name(db_path, prompt_domain)
+        ),
+        default_analysis_prompt=DEFAULT_ANALYSIS_SYSTEM_PROMPT,
+    )
 
 
 def manual_ai_source_for_report(db_path: str | Path, domain: str) -> dict:
