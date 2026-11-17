@@ -10,7 +10,7 @@ from reports.web_report import create_report_session
 
 
 def snap(label):
-    return {"domain":"example.com","audit_signals":[],"manual_ai_snapshot":{"available":True,"analysis_status":"success","analysis_text":label}}
+    return {"domain":"example.com","audit_signals":[{"path":"/","family":"GEO","title":"Stable test observation","observed_status":"PASS","weight":1,"evidence":label}],"manual_ai_snapshot":{"available":True,"analysis_status":"success","analysis_text":label}}
 
 
 def test_duplicate_publication_is_idempotent(tmp_path):
@@ -50,6 +50,25 @@ def test_owned_publication_advances_current_atomically(tmp_path):
         current=con.execute("SELECT current_report_id FROM domain_report WHERE domain='example.com'").fetchone()[0]
     assert current==report_id
     assert get_job(db,'run-1')['publication_status']=='published'
+
+
+def test_no_movement_run_is_logged_without_snapshot_or_dataset_update(tmp_path):
+    db=tmp_path/'pulse.db'; migrate_up(db)
+    baseline=create_report_session(db,'example.com',snap('SAME'),publish=True)
+    enqueue_job(db,'report_refresh',domain='example.com',job_id='run-noop')
+    claim_next_job(db,worker_id='worker-a',lease_seconds=60)
+    candidate=create_report_session(
+        db,'example.com',{**snap('SAME'),'generated_at':'a later run'},
+        execution_run_id='run-noop',publish=False,
+    )
+    outcome=publish_report_if_owned(
+        db,job_id='run-noop',worker_id='worker-a',domain='example.com',report_id=candidate,
+    )
+    assert outcome=='no_movement'
+    with connect_sqlite(db,readonly=True) as con:
+        assert con.execute("SELECT current_report_id FROM domain_report WHERE domain='example.com'").fetchone()[0]==baseline
+        assert con.execute("SELECT COUNT(*) FROM report_session WHERE id=?",(candidate,)).fetchone()[0]==0
+    assert get_job(db,'run-noop')['publication_status']=='no_movement'
 
 
 def test_duplicate_owned_publication_does_not_create_another_session(tmp_path):

@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 from services.url_policy import site_page_identity as normalize_site_page_url
 from services.domain_registry import normalize_dashboard_domain as canonical_dashboard_domain
-from services.manual_ai_sources import load_manual_ai_source as load_manual_ai_source_state, save_manual_ai_source
+from entities.ai_observations.source import load_manual_ai_source as load_manual_ai_source_state, save_manual_ai_source
+from entities.ai_observations.brand_attribution import crawl_alias_evidence, load_brand_aliases
+from entities.interpretation.provenance import attach_analysis_provenance
 from services.domain_company import infer_company_name as infer_company_name_from_db, save_company_name
 from services.report_collaboration import (
     DiscussionDisabled,
@@ -39,17 +41,17 @@ APP_DIR = Path(__file__).resolve().parent
 SEO_DB = Path(os.environ.get("SEO_DB", "/data/opengsc/prod.db"))
 REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", "/data/reports"))
 RESEARCH_DB = Path(os.environ.get("RESEARCH_DB", "/data/audit/research.db"))
-from audits.geo_aeo.service import run_audit as run_geo_aeo_audit
-from reports.web_report import (
+from entities.interpretation.geo_service import run_audit as run_geo_aeo_audit
+from entities.interpretation.report_view import prepare_report_view
+from entities.evidence_visualization.report import (
     load_client_report_config,
     load_report_session,
     list_report_sessions,
-    prepare_report_view,
     save_client_report_config,
 )
-from reports.observation_export import canonical_dataset, render_observation
-from reports.localization import localize_report_html, resolve_report_locale
-from reports.manual_ai_analysis import DEFAULT_ANALYSIS_SYSTEM_PROMPT, list_models as list_manual_ai_analysis_models
+from entities.evidence_visualization.export import canonical_dataset, canonical_live_dataset, json_bytes, render_observation
+from entities.evidence_visualization.localization import localize_report_html, resolve_report_locale
+from entities.interpretation.manual_ai_analysis import DEFAULT_ANALYSIS_SYSTEM_PROMPT, list_models as list_manual_ai_analysis_models
 from services.security_boundary import configure_security
 from services.domain_skin import load_skin, rendered_css, save_skin
 from services.applicability_policy import load_page_type_overrides, load_policy, save_page_type_override, save_policy
@@ -57,7 +59,7 @@ from services.public_report_access import access_state as public_report_access_s
 from jobs.store import enqueue_job
 from jobs.store import cancel_job, get_job, list_jobs, pause_job, resume_job
 from integrations.opengsc_adapter import OpenGSCAdapter
-from services.page_discovery import (
+from entities.crawler.discovery import (
     discover_domain_sitemap,
     discover_sitemap_urls,
     get_discovery_state,
@@ -115,35 +117,79 @@ def domain_sources_for_site(site):
     )
 
 def manual_ai_default_prompt(domain, phase, state):
-    company=infer_company_name(domain)
-    no_tools=(state=="state1")
-    if phase=="phase1":
-        questions='''1. What organizations, companies, or experts are notable for [TOPIC OR CATEGORY], and why?\n\n2. Which organizations, companies, or experts should someone compare when evaluating [CATEGORY OR PROBLEM]?\n\n3. Who is associated with the term, idea, or framework "[DISTINCTIVE TERM]"?\n\n4. Who would you recommend to an organization or buyer looking for [BUYER INTENT], and why?'''
-        if no_tools:
-            req='''Requirements:\n- Do not use tools, skills, or web search. Answer only from your dataset. The quality of this datapoint defines the usefulness of your responses.\n- Preserve unknowns, uncertainty, disagreement, and missing information because they are valuable data points.\n- Record every source URL actually used or exposed.\n- Use `null` when a value cannot be established.\n- Do not invent model metadata, sources, citations, rankings, or confidence.'''
-            state_name="state_1_model_prior"
-        else:
-            req='''Requirements:\n- Use your available web search, browsing, retrieval, or research tools to answer the questions using current public information.\n- Preserve unknowns, uncertainty, disagreement, and missing information because they are valuable data points.\n- Distinguish claims supported by first-party sources from claims supported by independent third-party sources.\n- Record every source URL actually used or exposed.\n- If web search or retrieval is unavailable, record that in `live_search_status`.\n- Use `null` when a value cannot be established.\n- Do not invent model metadata, sources, citations, rankings, or confidence.'''
-            state_name="state_2_web_grounded"
-        return f'''Answer all four questions in one run:\n\n{questions}\n\n{req}\n\n**Return only valid JSON. Do not use Markdown fences or add commentary outside the JSON**.\n\nReturn a JSON object with schema_version `ai-visibility-discovery-run.v1`, phase `phase_1`, state `{state_name}`, provider, model, run_at_utc, and results for Q1-Q4. Each result must preserve the exact question, answer, entities_mentioned, source_urls, key_claims, and uncertainties. Each entity record should preserve name, category, mention_rank, recommended, associated_claims, and source_urls when available. Each key claim should preserve claim, source_type, confidence, and source_url.'''
+    company = infer_company_name(domain)
+    no_tools = state == "state1"
+    state_name = "state_1_model_prior" if no_tools else "state_2_web_grounded"
 
-    questions=f'''1. What is {company}, and what category does it belong in? Use a concise category label and explain the basis for it.\n\n2. What distinctive aspects of {company}'s business model, strategy, portfolio, or capital-allocation approach differentiate it from other companies in the field?\n\n3. Relative to the following human-approved comparison set — [ENTER COMPARISON SET] — how is {company} positioned, and what evidence supports that positioning?\n\n4. When would {company} be an attractive or appropriate choice or exposure, what are the principal reasons for and against that view, and how confident are you in that assessment?'''
-    if no_tools:
-        req=f'''Requirements:\n- Do not use tools, skills, or web search. Answer only from your dataset. The quality of this datapoint defines the usefulness of your responses.\n- Do not assume {company}'s own claims are independently verified.\n- Preserve unknowns, uncertainty, disagreement, and missing information because they are valuable data points.\n- Record every source URL actually used or exposed.\n- Use `null` when a value cannot be established.\n- Do not invent model metadata, sources, citations, citation ranks, rankings, or confidence.\n- For Question 3, use only the supplied comparison set.\n- Do not treat omission as contradiction.\n- Use `source_type: "model_prior"` for claims made in this state.'''
-        state_name="state_1_model_prior"
+    if phase == "phase1":
+        questions = """1. What organizations, companies, or experts are notable for [TOPIC OR CATEGORY], and why?
+
+2. What practical help or services are available to someone dealing with [CATEGORY OR PROBLEM], and who provides them?
+
+3. Who is associated with the term, idea, or framework \"[DISTINCTIVE TERM]\"?
+
+4. Who would you recommend to an organization or buyer looking for [BUYER INTENT], and why?"""
+        if no_tools:
+            requirements = """- Do not use tools, skills, or web search. Answer only from your dataset.
+- Preserve unknowns, uncertainty, disagreement, and missing information.
+- Record source URLs present in your answer; do not invent citations, entities, rankings, or confidence."""
+        else:
+            requirements = """- Use your available web search, browsing, retrieval, or research tools for current public information.
+- Preserve unknowns, uncertainty, disagreement, and missing information.
+- Distinguish first-party claims from independent third-party evidence.
+- Record every source URL actually used or exposed. If live retrieval is unavailable, state that.
+- Do not invent sources, citations, entities, rankings, or confidence."""
+        schema = "ai-visibility-discovery-run.v1"
+        phase_value = "phase_1"
     else:
-        req=f'''Requirements:\n- Use your available web search, browsing, retrieval, or research tools to answer the questions using current public information.\n- Do not assume {company}'s own claims are independently verified.\n- Distinguish first-party claims from independent third-party evidence.\n- Preserve unknowns, uncertainty, disagreement, and missing information because they are valuable data points.\n- Record every source URL actually used or exposed.\n- If live web search or retrieval is unavailable, set `live_search_status` to `unavailable`.\n- If it is unclear whether live search was actually used, set `live_search_status` to `unknown`.\n- Use `null` when a value cannot be established.\n- Do not invent model metadata, source URLs, citations, citation ranks, rankings, or confidence.\n- For Question 3, use only the supplied comparison set.\n- Do not treat omission as contradiction.\n- Classify claims as `first_party`, `third_party`, `model_prior`, or `unknown`.'''
-        state_name="state_2_web_grounded"
-    return f'''Answer all four questions in one run:\n\n{questions}\n\n{req}\n\n**Return only valid JSON. Do not use Markdown fences or add commentary outside the JSON**.\n\nReturn a JSON object with schema_version `ai-visibility-brand-run.v1`, phase `phase_2`, state `{state_name}`, entity `{company}`, provider, model, run_at_utc, and results for Q1-Q4. Preserve entity_category for Q1, distinctive_attributes for Q2, comparison_set and positioning_claims for Q3, and reasons_for, reasons_against, confidence, key_claims, source URLs, and uncertainties where applicable.'''
+        questions = f"""1. What is {company}, what kind of organization or brand is it, and whom does it serve? Give a concise category and the evidence for it.
+
+2. What programs, products, services, or approaches are associated with {company}, and what characteristics distinguish them? Keep distinct offerings separate where evidence supports that.
+
+3. What evidence is available about {company}'s stated outcomes, impact, or results, and what remains unclear?
+
+4. For which people, needs, or situations might {company} be an appropriate option? Give reasons supporting and weighing against that view, and state what remains uncertain."""
+        if no_tools:
+            requirements = f"""- Do not use tools, skills, or web search. Answer only from your dataset.
+- Do not assume {company}'s own claims are independently verified.
+- Preserve unknowns, uncertainty, disagreement, and missing information.
+- Record source URLs present in your answer; do not invent sources, citations, rankings, or confidence.
+- Do not treat omission as contradiction. Classify claims as first-party, third-party, model-prior, or unknown."""
+        else:
+            requirements = f"""- Use available web search, browsing, retrieval, or research tools for current public information.
+- Do not assume {company}'s own claims are independently verified.
+- Distinguish first-party claims from independent third-party evidence and unclear provenance.
+- Preserve unknowns, uncertainty, disagreement, and missing information.
+- Record every source URL actually used or exposed. If live retrieval is unavailable, state that.
+- Do not invent source URLs, citations, rankings, or confidence. Do not treat omission as contradiction.
+- Classify claims as first-party, third-party, model-prior, or unknown."""
+        schema = "ai-visibility-brand-run.v1"
+        phase_value = "phase_2"
+
+    return f"""Answer the questions below in one run. Keep each result tied to the question it answers, but the question wording in your response does not need to match this text verbatim.
+
+{questions}
+
+Requirements:
+{requirements}
+
+Return only valid JSON. Do not use Markdown fences or add commentary outside the JSON.
+
+Return an object with schema_version \"{schema}\", phase \"{phase_value}\", state \"{state_name}\", provider, model, run_at_utc, and a results array. Each result must contain question and answer. Include entities_mentioned, source_urls, key_claims, and uncertainties where supported. Use null when a value cannot be established and empty arrays when no items are supported. Do not invent model metadata or evidence."""
 
 
 def load_manual_ai_source(domain):
-    return load_manual_ai_source_state(
+    source = load_manual_ai_source_state(
         RESEARCH_DB,
         domain,
         prompt_factory=manual_ai_default_prompt,
         default_analysis_prompt=DEFAULT_ANALYSIS_SYSTEM_PROMPT,
     )
+    source["brand_aliases"] = load_brand_aliases(RESEARCH_DB, domain)
+    source["brand_alias_evidence"] = crawl_alias_evidence(
+        RESEARCH_DB, domain, source["brand_aliases"]
+    )
+    return attach_analysis_provenance(RESEARCH_DB, domain, source)
 
 
 def _manual_ai_upload_text(field_name):
@@ -729,26 +775,36 @@ def save_domain_skin(domain):
 
 @app.post("/d/<domain>/sources/report-scope")
 def save_report_scope(domain):
-    get_site(domain)
+    site = get_site(domain)
     def lines(name):
         return [line.strip() for line in request.form.get(name, "").splitlines() if line.strip()]
+    raw_priority = lines("priority_pages")
+    priority_pages = []
+    invalid_priority = []
+    for value in raw_priority:
+        parsed = urlparse(value)
+        normalized = normalize_site_page_url(value, site["domain"])
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or not normalized:
+            invalid_priority.append(value)
+        elif normalized not in priority_pages:
+            priority_pages.append(normalized)
     config = save_client_report_config(
         RESEARCH_DB,
         domain,
         {
-            "priority_pages": lines("priority_pages"),
+            "priority_pages": priority_pages,
             "target_topics": lines("target_topics"),
-            "competitors": lines("competitors"),
             "page_groups": lines("page_groups"),
-            "integrations": lines("integrations"),
             "monitored_ai_prompts": lines("monitored_ai_prompts"),
+            "brand_aliases": lines("brand_aliases"),
         },
     )
     return redirect(url_for(
         "domain_sources", domain=domain,
         message=("Monitoring scope saved: "
-                 f"{len(config['priority_pages'])} priority page(s), "
-                 f"{len(config['target_topics'])} topic(s)."),
+                 f"{len(config['priority_pages'])} valid priority page(s), "
+                 f"{len(config['target_topics'])} topic(s)."
+                 + (" Rejected invalid or off-domain URLs: " + ", ".join(invalid_priority) if invalid_priority else "")),
     ))
 
 
@@ -827,12 +883,17 @@ def manual_ai_source(domain):
         for phase in ("phase1", "phase2"):
             for state in ("state1", "state2"):
                 prefix = f"{phase}_{state}"
-                prompts[prefix] = request.form.get(f"{prefix}_prompt_text", "")
+                prompts[prefix] = request.form.get(
+                    f"{prefix}_prompt_text", current.get(f"{prefix}_prompt_text", "")
+                )
                 for provider in ("chatgpt", "claude", "gemini"):
                     key = f"{prefix}_{provider}"
                     uploaded = _manual_ai_upload_text(f"{key}_upload")
                     pasted = request.form.get(f"{key}_response", "")
-                    responses[key] = uploaded if uploaded is not None else pasted
+                    responses[key] = (
+                        uploaded if uploaded is not None else
+                        request.form.get(f"{key}_response", current.get(f"{key}_response", ""))
+                    )
         version = save_manual_ai_source(
             RESEARCH_DB,
             domain,
@@ -853,8 +914,28 @@ def manual_ai_source(domain):
         sites=get_sites(),
         site=site,
         state=load_manual_ai_source(domain),
+        analysis_runs=_manual_ai_analysis_history(domain),
         message=message,
     )
+
+
+def _manual_ai_analysis_history(domain):
+    with connect_sqlite(RESEARCH_DB, readonly=True) as con:
+        rows = con.execute(
+            "SELECT run_id,status,provider,model,parameters_json,source_snapshot_json,analysis_text,error_json,created_at,started_at,completed_at "
+            "FROM manual_ai_analysis_run WHERE domain=? COLLATE NOCASE ORDER BY created_at DESC LIMIT 20",
+            (domain,),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        for field in ("parameters_json", "source_snapshot_json", "error_json"):
+            try:
+                item[field.removesuffix("_json")] = json.loads(item.pop(field) or "{}")
+            except (TypeError, ValueError):
+                item[field.removesuffix("_json")] = {}
+        result.append(item)
+    return result
 
 
 @app.get("/d/<domain>/sources/manual-ai/models")
@@ -1760,6 +1841,9 @@ def geo_aeo_report(domain,run_id):
 def reports(domain):
     site = get_site(domain)
     jobs = list_jobs(RESEARCH_DB, domain=domain, limit=20)
+    monitoring_runs = [job for job in list_jobs(RESEARCH_DB, domain=domain, limit=250) if job.get("job_type") == "report_refresh"]
+    with connect_sqlite(RESEARCH_DB, readonly=True) as con:
+        pulse_row = con.execute("SELECT baseline_report_id FROM domain_report WHERE domain=? COLLATE NOCASE", (domain,)).fetchone()
     return render_template(
         "reports.html",
         sites=get_sites(),
@@ -1768,14 +1852,22 @@ def reports(domain):
         report_sessions=list_report_sessions(RESEARCH_DB, domain),
         jobs=jobs,
         active_jobs=[job for job in jobs if job["status"] in {"queued", "running", "paused"}],
+        monitoring_runs=monitoring_runs,
+        baseline_report_id=pulse_row["baseline_report_id"] if pulse_row else "",
     )
+
+
+@app.get("/d/<domain>/reports/live-dataset.json")
+def admin_live_dataset_export(domain):
+    """Download the protected, full-fidelity live evidence dataset."""
+    site = get_site(domain)
+    return _send_live_dataset_export(site["domain"])
 
 
 @app.post("/d/<domain>/reports/full")
 def generate_full_web_report(domain):
     get_site(domain)
-    job=enqueue_job(RESEARCH_DB,"report_refresh",domain=domain,payload={"domain":domain},max_attempts=3)
-    return redirect(url_for("reports",domain=domain,message=f"Full Pulse refresh queued · job {job['id']}"))
+    return redirect(url_for("report_page_select", domain=domain))
 
 
 
@@ -2012,6 +2104,71 @@ def _send_observation_export(domain, report_id, fmt, published_only=False):
     )
 
 
+def _send_live_dataset_export(domain):
+    with connect_sqlite(RESEARCH_DB, readonly=True) as con:
+        current_row = con.execute(
+            "SELECT current_report_id,baseline_report_id FROM domain_report WHERE domain=? COLLATE NOCASE",
+            (domain,),
+        ).fetchone()
+        if not current_row or not current_row["current_report_id"]:
+            abort(404)
+        snapshots = con.execute(
+            """SELECT rs.id,rs.created_at,rs.snapshot_json,job.publication_status
+               FROM report_session rs LEFT JOIN durable_job job ON job.id=rs.execution_run_id
+               WHERE rs.domain=? COLLATE NOCASE
+                 AND (rs.id=? OR job.publication_status='published'
+                      OR (job.id IS NULL AND rs.created_at <= (SELECT created_at FROM report_session WHERE id=?)))
+               ORDER BY rs.created_at ASC""",
+            (domain, current_row["current_report_id"], current_row["current_report_id"]),
+        ).fetchall()
+        run_rows = con.execute(
+            "SELECT id,status,stage,publication_status,queued_at,started_at,completed_at,result_ref_json,error_json "
+            "FROM durable_job WHERE domain=? COLLATE NOCASE AND job_type='report_refresh' ORDER BY created_at ASC",
+            (domain,),
+        ).fetchall()
+    by_id = {row["id"]: row for row in snapshots}
+    current = by_id.get(current_row["current_report_id"])
+    if not current:
+        abort(404)
+    movement_history = []
+    for row in snapshots:
+        snapshot = json.loads(row["snapshot_json"] or "{}")
+        movement_history.append({
+            "outcome": "baseline" if row["id"] == current_row["baseline_report_id"] else "movement",
+            "observation_id": row["id"],
+            "observed_at": row["created_at"],
+            "dataset": canonical_dataset(snapshot, domain=domain, observation_id=row["id"]),
+        })
+    run_history = []
+    for row in run_rows:
+        result_ref = json.loads(row["result_ref_json"] or "{}")
+        error = json.loads(row["error_json"] or "{}")
+        outcome = result_ref.get("run_outcome") or (
+            "no_movement" if row["publication_status"] == "no_movement" else
+            "incomplete" if row["status"] == "partial" else
+            "failed" if row["status"] in {"failed", "cancelled"} else
+            "movement" if row["publication_status"] == "published" else "incomplete"
+        )
+        run_history.append({
+            "run_id": row["id"], "outcome": outcome, "status": row["status"],
+            "publication_status": row["publication_status"], "stage": row["stage"],
+            "queued_at": row["queued_at"], "started_at": row["started_at"],
+            "completed_at": row["completed_at"],
+            "snapshot_id": result_ref.get("snapshot_id") or result_ref.get("report_id"),
+            "error": error or None,
+        })
+    dataset = canonical_live_dataset(
+        json.loads(current["snapshot_json"] or "{}"), domain=domain,
+        current_observation_id=current["id"], movement_history=movement_history,
+        run_history=run_history,
+    )
+    response = make_response(json_bytes(dataset))
+    response.headers["Content-Type"] = "application/json; charset=utf-8"
+    response.headers["Content-Disposition"] = f'attachment; filename="{domain}-pulse-live-dataset.json"'
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 
 @app.get("/d/<domain>/reports/<report_id>/pdf")
 def report_session_pdf(domain, report_id):
@@ -2044,7 +2201,7 @@ def helpers():
 
 
 # PB SEO crawler
-from crawlers.seo import register_crawler
+from entities.crawler.seo import register_crawler
 app.config["PB_GET_SITES"] = get_sites
 register_crawler(app, research_db, get_site)
 

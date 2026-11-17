@@ -61,3 +61,41 @@ def test_legacy_top_level_provider_shape_still_works():
     assert manual_ai["provider_count"] == 1
     assert manual_ai["answer_count"] == 4
     assert manual_ai["complete"] is True
+
+
+def test_empty_or_unusable_manual_ai_input_is_not_available():
+    report = prepare_report_view({
+        "domain": "example.com",
+        "audit_signals": [],
+        "manual_ai_snapshot": {
+            "available": True,
+            "analysis_status": "success",
+            "analysis_text": "An old interpretation that must not be presented as current.",
+            "provider_runs": 0,
+            "answer_count": 0,
+            "expected_answer_count": 24,
+            "phases": [{"states": [{"providers": [{"provider": "chatgpt", "response": ""}]}]}],
+        },
+    })
+    assert report["manual_ai_snapshot"]["available"] is False
+    assert report["manual_ai_snapshot"]["analysis_current"] is False
+    assert report["manual_ai_snapshot"]["analysis_status"] == "stale"
+
+
+def test_legacy_analysis_without_exact_evidence_provenance_is_not_current():
+    report = prepare_report_view({
+        "domain": "example.com",
+        "audit_signals": [],
+        "manual_ai_snapshot": {
+            "available": True,
+            "analysis_status": "success",
+            "analysis_text": "Legacy analysis has no verifiable source revision.",
+            "provider_runs": 1,
+            "answer_count": 4,
+            "expected_answer_count": 4,
+            "providers": [{"provider": "chatgpt", "result_count": 4}],
+        },
+    })
+    assert report["manual_ai_snapshot"]["available"] is True
+    assert report["manual_ai_snapshot"]["analysis_current"] is False
+    assert report["manual_ai_snapshot"]["analysis_status"] == "stale"

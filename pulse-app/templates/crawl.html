@@ -10,14 +10,14 @@
 
 <section class="panel">
   <div class="report-scope-actions">
-    <a class="button primary" href="{{ url_for('ten_page_select', domain=site.domain) }}">10-Page Report</a>
-    <span>Automatically propose 10 pages, review the selection, then run exactly those pages.</span>
+    <a class="button primary" href="{{ url_for('report_page_select', domain=site.domain) }}">Prepare report run</a>
+    <span>Review the proposed pages, then run a report using the saved crawl policy ({{ policy.initial_target }} page maximum).</span>
   </div>
 </section>
 
-<section class="panel">
-  <h2>Two-speed crawl policy</h2>
-  <p>The initial crawl is bounded for reporting. Remaining eligible evidence is collected later in separate background batches.</p>
+<details class="panel">
+  <summary><strong>Crawl policy</strong></summary>
+  <p>The report run uses this page target and crawl policy. Remaining eligible pages may be collected in background batches when enabled.</p>
   <form method="post" action="{{ url_for('seo_crawl_policy', domain=site.domain) }}" class="crawl-run-form">
     <label>Initial pages
       <input type="number" name="initial_target" min="1" max="100" value="{{ policy.initial_target }}">
@@ -65,21 +65,7 @@
     </label>
     <button type="submit">Save policy</button>
   </form>
-</section>
-
-<section class="panel">
-  <form method="post" action="{{ url_for('seo_crawl_run', domain=site.domain) }}" class="crawl-run-form">
-    <label>Initial page target
-      <input type="number" name="page_cap" min="1" max="100" value="{{ policy.initial_target }}">
-    </label>
-    <label>Delay (ms)
-      <input type="number" name="delay_ms" min="0" max="60000" value="{{ policy.delay_ms }}">
-    </label>
-    <span class="research-help">Robots policy: <strong>{{ 'obey' if policy.obey_robots else 'ignore' }}</strong>. Change it in the saved policy above.</span>
-    <button type="submit" class="primary">Run bounded initial crawl</button>
-  </form>
-  <p class="research-help">Sitemap-aware, classified and same-domain. Discovery does not automatically make a URL eligible to crawl.</p>
-</section>
+</details>
 
 <section class="panel crawl-summary">
   <div class="metric"><strong>Eligible</strong><span>{{ inventory_counts.get('eligible', 0) }}</span></div>

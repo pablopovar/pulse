@@ -1,18 +1,18 @@
 {% extends "base.html" %}
-{% block title %}10-Page Report — {{ site.domain }}{% endblock %}
+{% block title %}Prepare report — {{ site.domain }}{% endblock %}
 {% block content %}
 <div class="heading">
   <div>
-    <h1>10-Page Report</h1>
+    <h1>Prepare report run</h1>
     <p>{{ site.domain }}</p>
   </div>
 </div>
 
 <section class="panel">
-  <p>Ten pages are proposed automatically. Review the selection before running. You can replace any proposed page.</p>
+  <p>Pulse proposes pages using the saved crawl policy and Monitoring Scope priority pages. Review the selection before running. The saved initial-page target is the maximum for this report.</p>
 
-  <form method="post" action="{{ url_for('ten_page_run', domain=site.domain) }}">
-    <div class="ten-page-summary"><strong id="ten-page-count">0</strong> pages selected</div>
+  <form method="post" action="{{ url_for('report_page_run', domain=site.domain) }}">
+    <div class="ten-page-summary"><strong id="ten-page-count">0</strong> pages selected (maximum {{ page_target }})</div>
 
     <div class="table-wrap">
       <table>
@@ -31,7 +31,7 @@
 
     <div class="ten-page-controls">
       <label>Delay (ms)<input type="number" name="delay_ms" min="0" max="10000" value="2000"></label>
-      <button type="submit" class="primary">Run 10-Page Report</button>
+      <button type="submit" class="primary">Run report with selected pages</button>
     </div>
   </form>
 </section>
@@ -40,10 +40,11 @@
 (() => {
   const boxes = [...document.querySelectorAll('input[name="urls"]')];
   const counter = document.getElementById('ten-page-count');
+  const maxPages = {{ page_target|int }};
   function refresh() {
     const checked = boxes.filter(b => b.checked);
     counter.textContent = checked.length;
-    boxes.forEach(b => { b.disabled = !b.checked && checked.length >= 10; });
+    boxes.forEach(b => { b.disabled = !b.checked && checked.length >= maxPages; });
   }
   boxes.forEach(b => b.addEventListener('change', refresh));
   refresh();

@@ -61,7 +61,7 @@ A current finding can therefore show, for example:
 
 `FAIL 46/46 -> PARTIAL 31/46 -> PARTIAL 18/46 -> PASS 0/46`
 
-Every completed run remains an immutable report observation. Inside a check, however, the client-visible history adds a row only for a material event. Repeated unchanged confirmations do not overwrite the last movement or its date.
+Every monitoring run is logged with its timestamp and outcome. A baseline run and a run with material changes to normalized, reportable evidence create an immutable snapshot and update the live dataset. A completed run with no material evidence movement is logged as an inactive, greyed-out run-history entry; it creates no snapshot and does not update the live dataset or movement history. Formatting-only differences, ordering differences, and run timestamps are not material movement. Failed and incomplete runs remain distinguishable from successful no-movement runs.
 
 Each material history row records, where available:
 
@@ -91,7 +91,7 @@ Changed page sets are lifecycle/coverage facts, never a global comparison failur
 
 The top movement strip counts unique currently assessed pages by their retained latest material movement. A page with both positive and negative movements is counted once as `mixed`. It does not display or accumulate unchanged confirmations.
 
-Every successfully completed monitoring run creates a new immutable observation, even when every comparable check is unchanged. A run still in progress does not replace the last completed observation.
+The dataset is continuously evolving, not a sequence of dataset versions. Historical snapshots are retained separately as evidence of the baseline and material movement. A run still in progress, a no-movement run, and a failed or incomplete run do not replace the last published state.
 
 There is no monthly report mode. Month, week, day, baseline, and custom periods are filters over the same continuous observation history rather than separate report entities.
 
@@ -99,11 +99,11 @@ There is no monthly report mode. Month, week, day, baseline, and custom periods 
 
 `report_session` records remain immutable evidence snapshots. `domain_report` represents the one living report for the domain and points at the current observation plus the original baseline observation.
 
-Creating a new observation:
+Publishing a baseline or material movement:
 
 1. stores the complete current evidence snapshot;
 2. advances the living domain pulse to that observation;
-3. leaves every earlier observation intact;
+3. leaves every earlier movement snapshot intact;
 4. makes prior observations available beneath each finding as history.
 
 The report UI calls old snapshots "observations" rather than separate reports.
@@ -156,7 +156,7 @@ Model-prior recall is evidence only that the entity surfaced in the observed mod
 
 Model-prior and retrieval-enabled observations remain distinct. Retrieval does not prove correctness. Cross-provider agreement does not prove truth. Missing provider runs are excluded from denominators.
 
-AI monitoring follows the same pulse principle: provider/state/question observations are historical variables. No arbitrary monthly reset is implied.
+AI monitoring follows the same pulse principle: provider/state/question evidence is part of the normalized reportable dataset. A material response or coverage change can move the dataset; run timestamps alone cannot.
 
 ## Monitoring cadence
 

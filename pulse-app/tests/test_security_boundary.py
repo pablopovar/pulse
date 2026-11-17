@@ -87,6 +87,38 @@ def test_application_mode_accepts_valid_basic_auth(monkeypatch):
     assert response.status_code == 200
 
 
+def test_application_mode_allows_loopback_and_configured_client_networks(monkeypatch):
+    monkeypatch.setenv("PULSE_AUTH_BYPASS_CIDRS", "192.168.1.0/24,192.168.2.0/24")
+    app = _make_app(monkeypatch)
+    client = app.test_client()
+    assert client.get("/manage", environ_overrides={"REMOTE_ADDR": "127.0.0.1"}).status_code == 200
+    assert client.get("/manage", environ_overrides={"REMOTE_ADDR": "192.168.1.44"}).status_code == 200
+    assert client.get("/manage", environ_overrides={"REMOTE_ADDR": "192.168.2.44"}).status_code == 200
+    assert client.get("/manage", environ_overrides={"REMOTE_ADDR": "192.168.3.44"}).status_code == 401
+
+
+def test_application_mode_trusts_forwarded_client_only_from_configured_proxy(monkeypatch):
+    monkeypatch.setenv("PULSE_AUTH_BYPASS_CIDRS", "192.168.1.0/24,192.168.2.0/24")
+    monkeypatch.setenv("PULSE_TRUSTED_PROXY_CIDRS", "192.168.1.65/32")
+    app = _make_app(monkeypatch)
+    client = app.test_client()
+    assert client.get(
+        "/manage",
+        environ_overrides={"REMOTE_ADDR": "192.168.1.65"},
+        headers={"X-Forwarded-For": "198.51.100.10, 192.168.1.22"},
+    ).status_code == 200
+    assert client.get(
+        "/manage",
+        environ_overrides={"REMOTE_ADDR": "192.168.1.65"},
+        headers={"X-Forwarded-For": "198.51.100.10, 192.168.3.22"},
+    ).status_code == 401
+    assert client.get(
+        "/manage",
+        environ_overrides={"REMOTE_ADDR": "198.51.100.10"},
+        headers={"X-Forwarded-For": "192.168.1.22"},
+    ).status_code == 401
+
+
 def test_application_mode_fails_closed_without_credentials(monkeypatch):
     monkeypatch.setenv("PULSE_SECURITY_MODE", "application")
     monkeypatch.setenv("PULSE_SECRET_KEY", "test-secret-key")

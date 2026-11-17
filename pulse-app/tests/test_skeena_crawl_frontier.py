@@ -53,6 +53,7 @@ def _parsed_page(text, *, canonical=""):
     words = text.split()
     return {
         "title": "Distinct evidence page",
+        "title_count": 1,
         "description": "",
         "canonical": canonical,
         "robots_meta": "",
@@ -109,6 +110,68 @@ def test_redirect_alias_is_not_reported_as_exact_content_duplicate(tmp_path):
     assert by_url[alias]["duplicate_of_url"] == final
     assert by_url[final]["eligibility"] == "eligible"
     assert by_url[final]["decision_reason"] == "crawled"
+
+
+def test_persist_page_stores_link_labels_and_image_markup(tmp_path):
+    from crawlers import seo
+
+    db = tmp_path / "research.db"
+    migrate_up(db)
+    domain = "example.com"
+    url = f"https://{domain}/"
+    parsed = _parsed_page("visible page text")
+    parsed["title_count"] = 2
+    parsed["links"] = [
+        {"href": "/about", "rel": "", "label": "About"},
+        {"href": "/about", "rel": "", "label": "About our work"},
+        {"href": "/empty", "rel": "", "label": ""},
+    ]
+    parsed["images"] = [{"src": "/hero.jpg", "alt": "Hero", "width": "600", "height": "400", "srcset": "", "loading": "lazy"}]
+    with connect_sqlite(db) as con:
+        run_id = con.execute(
+            "INSERT INTO crawl_run(domain,base_url,status,page_cap,delay_ms,obey_robots,crawl_mode) VALUES (?,?, 'running',2,0,1,'initial')",
+            (domain, url),
+        ).lastrowid
+        inventory_id = upsert_inventory_url(con, domain, url, source="sitemap")
+        seo.persist_page(con, run_id, domain, url, True, _fetch_result(url), parsed, inventory_id)
+        edges = con.execute("SELECT target_url,anchor_text FROM crawl_link WHERE crawl_run_id=? ORDER BY target_url", (run_id,)).fetchall()
+        page = con.execute("SELECT image_count,images_json FROM crawl_page WHERE crawl_run_id=?", (run_id,)).fetchone()
+        issues = con.execute("SELECT issue_key FROM crawl_issue WHERE crawl_run_id=?", (run_id,)).fetchall()
+    assert [(row["target_url"], row["anchor_text"]) for row in edges] == [
+        ("https://example.com/about", "About | About our work"),
+        ("https://example.com/empty", ""),
+    ]
+    assert page["image_count"] == 1
+    assert json.loads(page["images_json"])[0]["width"] == "600"
+    assert "multiple_title_elements" in {row["issue_key"] for row in issues}
+
+
+def test_duplicate_metadata_checks_are_scoped_to_distinct_fetched_pages(tmp_path):
+    from crawlers.seo import add_duplicate_metadata_issues
+
+    db = tmp_path / "research.db"
+    migrate_up(db)
+    with connect_sqlite(db) as con:
+        run_id = con.execute(
+            "INSERT INTO crawl_run(domain,base_url,status,page_cap,delay_ms,obey_robots,crawl_mode) VALUES ('example.com','https://example.com','running',5,0,1,'initial')"
+        ).lastrowid
+        for url, final_url, title, description in (
+            ("https://example.com/a", "https://example.com/a", "Same title", "Same description"),
+            ("https://example.com/b", "https://example.com/b", " same   TITLE ", "Same description"),
+            ("https://example.com/c", "https://example.com/b", " same   TITLE ", "Same description"),
+        ):
+            con.execute(
+                "INSERT INTO crawl_page(crawl_run_id,url,final_url,path,status_code,content_type,content_bytes,response_ms,created_at,title,description,resource_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,'html')",
+                (run_id, url, final_url, url, 200, "text/html", 100, 10, "now", title, description),
+            )
+        add_duplicate_metadata_issues(con, run_id)
+        rows = con.execute("SELECT DISTINCT issue_key,page_url FROM crawl_issue WHERE crawl_run_id=? ORDER BY issue_key,page_url", (run_id,)).fetchall()
+    assert [(row["issue_key"], row["page_url"]) for row in rows] == [
+        ("duplicate_meta_description", "https://example.com/a"),
+        ("duplicate_meta_description", "https://example.com/b"),
+        ("duplicate_page_title", "https://example.com/a"),
+        ("duplicate_page_title", "https://example.com/b"),
+    ]
 
 
 def test_legacy_redirect_pair_is_repaired_to_final_resource(tmp_path):
@@ -380,6 +443,109 @@ def test_saved_policy_reclassifies_existing_inventory(tmp_path):
     assert rows[1]["decision_reason"] == "domain_excluded_pattern"
 
 
+def test_explicit_selection_cannot_override_saved_exclusion(tmp_path):
+    db = tmp_path / "pulse.db"
+    migrate_up(db)
+    with connect_sqlite(db) as con:
+        update_policy(con, DOMAIN, {"excluded_patterns_json": [r"/private/"]})
+        selected = upsert_inventory_url(
+            con,
+            DOMAIN,
+            f"https://{DOMAIN}/private/worker-notes/",
+            source="operator",
+            operator_selected=True,
+        )
+        row = con.execute(
+            "SELECT eligibility,decision_reason FROM crawl_url_inventory WHERE id=?",
+            (selected,),
+        ).fetchone()
+    assert row["eligibility"] == "excluded"
+    assert row["decision_reason"] == "domain_excluded_pattern"
+
+
+def test_report_page_candidates_prioritize_scope_and_hide_excluded_urls(monkeypatch):
+    from crawlers import seo
+
+    monkeypatch.setattr(
+        seo,
+        "discover_seed_urls",
+        lambda _base, _domain: [
+            "https://example.com/about/",
+            "https://example.com/services/",
+            "https://example.com/blocked/",
+        ],
+    )
+    monkeypatch.setattr(
+        seo,
+        "fetch",
+        lambda _url: {"body": b"", "content_type": "text/html"},
+    )
+    rows = seo.report_page_candidates(
+        "https://example.com",
+        "example.com",
+        selected_count=2,
+        priority_urls=["https://example.com/services/"],
+        excluded_patterns=[r"/blocked/"],
+    )
+    selected = {row["url"] for row in rows if row["selected"]}
+    assert len(selected) == 2
+    assert "https://example.com/services/" in selected
+    assert all("/blocked/" not in row["url"] for row in rows)
+
+
+def test_report_page_candidates_deduplicate_trailing_slash_variants(monkeypatch):
+    from crawlers import seo
+
+    monkeypatch.setattr(
+        seo,
+        "discover_seed_urls",
+        lambda _base, _domain: [
+            "https://example.com/about",
+            "https://example.com/about/",
+            "https://example.com/about/?lang=en",
+        ],
+    )
+    monkeypatch.setattr(
+        seo,
+        "fetch",
+        lambda _url: {
+            "body": b'<html><a href="/about/">About</a></html>',
+            "content_type": "text/html",
+        },
+    )
+    rows = seo.report_page_candidates("https://example.com", "example.com", selected_count=10)
+    about_paths = [row["path"] for row in rows if row["path"].startswith("/about")]
+    assert about_paths.count("/about") == 1
+    assert about_paths.count("/about?lang=en") == 1
+
+
+def test_report_page_candidates_exclude_non_html_document_urls(monkeypatch):
+    from crawlers import seo
+
+    monkeypatch.setattr(
+        seo,
+        "discover_seed_urls",
+        lambda _base, _domain: [
+            "https://example.com/about/",
+            "https://example.com/system-initialization-specification-code.txt",
+            "https://example.com/handbook.pdf",
+        ],
+    )
+    monkeypatch.setattr(
+        seo,
+        "fetch",
+        lambda _url: {
+            "body": b'<html><a href="/about/">About</a><a href="/notes.txt">Notes</a></html>',
+            "content_type": "text/html",
+        },
+    )
+
+    rows = seo.report_page_candidates("https://example.com", "example.com", selected_count=10)
+    urls = {row["url"] for row in rows}
+    assert "https://example.com/about" in urls
+    assert not any(url.lower().endswith((".txt", ".pdf")) for url in urls)
+
+
 def test_saved_robots_policy_is_authoritative(tmp_path):
     db = tmp_path / "pulse.db"
     migrate_up(db)
@@ -403,6 +569,17 @@ def test_parser_excludes_navigation_and_hidden_template_text():
     assert "navigation repeated words" not in parsed["visible_text"]
     assert "hidden template copy" not in parsed["visible_text"]
     assert "footer copy" not in parsed["visible_text"]
+
+
+def test_parser_preserves_link_labels_including_image_alt():
+    parser = PageParser()
+    parser.feed('<a href="/about"><strong>About</strong> us</a><a href="/logo"><img src="x.png" alt="Company home" width="100" height="80" loading="lazy" srcset="x-2.png 2x"></a><a href="/empty"><svg></svg></a>')
+    links = parser.result()["links"]
+    assert [link["label"] for link in links] == ["About us", "Company home", ""]
+    assert parser.result()["images"][0] == {
+        "src": "x.png", "alt": "Company home", "width": "100", "height": "80",
+        "srcset": "x-2.png 2x", "loading": "lazy",
+    }
 
 
 def test_initial_crawl_is_bounded_and_leaves_background_inventory(tmp_path, monkeypatch):

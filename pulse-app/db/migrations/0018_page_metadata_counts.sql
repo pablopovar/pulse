@@ -1,0 +1,1 @@
+ALTER TABLE crawl_page ADD COLUMN title_count INTEGER NOT NULL DEFAULT 0;

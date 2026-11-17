@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
-from reports.web_report import _apply_recommendation_updates, _recommendation_updates, prepare_report_view
+from entities.interpretation.recommendation_tracking import _apply_recommendation_updates, _recommendation_updates
+from entities.interpretation.report_view import prepare_report_view
+from entities.evidence_visualization.dataset_movement import has_material_movement
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,12 +22,12 @@ def publish_report_if_owned(
     worker_id: str,
     domain: str,
     report_id: str,
-) -> bool:
+) -> str | bool:
     """Publish one prepared report only while this worker still owns the job.
 
     The ownership check, current-report pointer update, and publication-state
     transition occur under the same SQLite write transaction. A stale worker
-    may leave an immutable report_session artifact, but it cannot advance the
+    may leave a staged report_session artifact, but it cannot advance the
     domain's current Pulse state.
     """
     now = _now()
@@ -79,9 +81,42 @@ def publish_report_if_owned(
         )
 
         living = con.execute(
-            "SELECT baseline_report_id FROM domain_report WHERE domain=? COLLATE NOCASE",
+            "SELECT baseline_report_id,current_report_id FROM domain_report WHERE domain=? COLLATE NOCASE",
             (domain,),
         ).fetchone()
+        if living and living["current_report_id"] == report_id:
+            con.commit()
+            return "movement"
+        previous = None
+        if living and living["current_report_id"]:
+            previous_row = con.execute(
+                "SELECT snapshot_json FROM report_session WHERE id=? AND domain=? COLLATE NOCASE",
+                (living["current_report_id"], domain),
+            ).fetchone()
+            if previous_row:
+                previous = json.loads(previous_row["snapshot_json"])
+
+        # The first successful observation establishes a baseline. Later runs
+        # retain only material evidence movement; timestamps and formatting do
+        # not create a new snapshot or advance the live dataset.
+        outcome = "movement" if previous is None or has_material_movement(previous, snapshot) else "no_movement"
+        if outcome == "no_movement":
+            con.execute("DELETE FROM report_session WHERE id=?", (report_id,))
+            changed = con.execute(
+                """
+                UPDATE durable_job
+                SET publication_status='no_movement',updated_at=?
+                WHERE id=? AND status='running' AND worker_id=?
+                  AND lease_expires_at IS NOT NULL AND lease_expires_at>=?
+                """,
+                (now, job_id, worker_id, now),
+            ).rowcount
+            if changed != 1:
+                con.rollback()
+                return False
+            con.commit()
+            return "no_movement"
+
         if living:
             con.execute(
                 """
@@ -130,4 +165,4 @@ def publish_report_if_owned(
             )
         _apply_recommendation_updates(con,domain,updates,now)
         con.commit()
-        return True
+        return outcome

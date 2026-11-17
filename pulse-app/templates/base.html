@@ -22,7 +22,7 @@
   </script>
   {% set public_report_view = request.endpoint == 'public_report' %}
   {% set asset_endpoint = 'public_report_static' if public_report_view else 'static' %}
-  <link rel="stylesheet" href="{{ url_for(asset_endpoint, filename='app.css') }}">
+  <link rel="stylesheet" href="{{ url_for(asset_endpoint, filename='app.css') }}?v=20261027-monitoring-dark-fix">
   {% if site %}
   <link rel="stylesheet" href="{{ url_for('domain_skin', domain=site.domain) }}">
   <link rel="stylesheet" href="{{ url_for('domain_skin', domain=site.domain, variant='light') }}" data-domain-theme-skin>
@@ -114,7 +114,7 @@
   <a class="{% if request.endpoint == 'overview' %}active{% endif %}" href="{{ url_for('overview', domain=site.domain) }}">Overview</a>
   <a class="{% if request.endpoint in ['reports','report_session_view','report_session_pdf'] %}active{% endif %}" href="{{ url_for('reports', domain=site.domain) }}">Reports</a>
   <a class="{% if request.endpoint in ['domain_sources','manual_ai_source','manual_ai_source_analyze','manual_ai_analysis_models','save_source_company_name'] %}active{% endif %}" href="{{ url_for('domain_sources', domain=site.domain) }}">Sources & Settings</a>
-  <a class="{% if request.endpoint in ['tools','geo_aeo_integrated','seo_crawl','seo_crawl_run','seo_crawl_status','pages','page','page_workspace','keywords_dashboard','keywords','wanted','research','keyword_workspace'] or (request.endpoint and request.endpoint.startswith('dataforseo_')) %}active{% endif %}" href="{{ url_for('tools', domain=site.domain) }}">Tools</a>
+  <a class="{% if request.endpoint in ['tools','geo_aeo_integrated','seo_crawl','seo_crawl_status','pages','page','page_workspace','keywords_dashboard','keywords','wanted','research','keyword_workspace'] or (request.endpoint and request.endpoint.startswith('dataforseo_')) %}active{% endif %}" href="{{ url_for('tools', domain=site.domain) }}">Tools</a>
   <a class="{% if request.endpoint == 'domain_new' %}active{% endif %}" href="{{ url_for('domain_new') }}">+ Domain</a>
 </nav>
 {% endif %}

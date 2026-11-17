@@ -1,4 +1,4 @@
-from services.manual_ai_payload import parse_manual_ai_payload
+from services.manual_ai_payload import parse_manual_ai_payload, validate_manual_ai_response
 
 
 def test_valid_json_object():
@@ -41,3 +41,36 @@ def test_valid_non_object_json_is_rejected():
     parsed = parse_manual_ai_payload('["not", "an", "object"]')
     assert parsed.kind == "non_object_json"
     assert parsed.value is None
+
+
+def test_wrong_phase_is_rejected_but_question_wording_need_not_match_prompt():
+    questions = ["What happened?", "Where can I get help?"]
+    wrong_phase = {
+        "schema_version": "ai-visibility-discovery-run.v1",
+        "phase": "phase_1",
+        "results": [{"question": questions[0], "answer": "Answer"}],
+    }
+    assert validate_manual_ai_response(wrong_phase, "phase2", questions)["answers"] == []
+
+    payload = {
+        "schema_version": "ai-visibility-brand-run.v1",
+        "phase": "phase_2",
+        "results": [
+            {"question": questions[0], "answer": "Valid answer"},
+            {"question": "Different question", "answer": "Not coverage"},
+        ],
+    }
+    checked = validate_manual_ai_response(payload, "phase2", questions)
+    assert [row["question"] for row in checked["answers"]] == [questions[0], "Different question"]
+    assert checked["valid"]
+
+
+def test_prompt_matching_arguments_are_ignored_for_compatibility():
+    payload = {
+        "schema_version": "ai-visibility-brand-run.v1",
+        "phase": "phase_2",
+        "results": [{"question": "Any non-empty question", "answer": "Usable response"}],
+    }
+    checked = validate_manual_ai_response(payload, "phase2", ["Saved question wording"])
+    assert checked["valid"]
+    assert len(checked["answers"]) == 1

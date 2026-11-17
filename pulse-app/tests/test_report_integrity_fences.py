@@ -100,7 +100,7 @@ def test_staged_report_does_not_change_live_tracking_or_current_listing(tmp_path
     from jobs import publication
     monkeypatch.setattr(publication, "_recommendation_updates", lambda *a: {"finding": "verified"})
     staged = web_report.create_report_session(
-        db, DOMAIN, {"domain": DOMAIN}, execution_run_id="refresh-job", publish=False,
+        db, DOMAIN, {"domain": DOMAIN, "audit_signals": [{"path": "/", "family": "GEO", "title": "New finding", "observed_status": "FAIL", "weight": 1}]}, execution_run_id="refresh-job", publish=False,
     )
     with connect_sqlite(db, readonly=True) as con:
         assert con.execute("SELECT status FROM recommendation_tracking WHERE finding_key='finding'").fetchone()[0] == "implemented"
@@ -185,6 +185,14 @@ def test_two_refresh_workflows_keep_their_own_evidence(tmp_path, monkeypatch):
                 "VALUES (?, 'report', 'completed', 'now', ?)",
                 (DOMAIN, job["id"]),
             ).lastrowid
+            audit_page_id = con.execute(
+                "INSERT INTO audit_page(audit_run_id,page_id,url,page_type,created_at) VALUES(?,?,?,'homepage','now')",
+                (run_id, page_id, "https://example.com/"),
+            ).lastrowid
+            con.execute(
+                "INSERT INTO audit_signal(audit_page_id,family,signal_key,category,title,observed_status,severity,weight,evidence,recommendation) VALUES(?, 'GEO', ?, 'Test', 'Run-specific evidence', 'PASS', 'LOW', 1, ?, '')",
+                (audit_page_id, job["id"], f"Evidence from audit {job['id']}"),
+            )
             con.commit()
         if job["id"] == "A":
             assert b_audit_ready.wait(10), "B did not complete its newer audit"

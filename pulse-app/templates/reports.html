@@ -2,10 +2,10 @@
 {% block title %}{{ site.domain }} · Living Pulse{% endblock %}
 {% block content %}
 <div class="heading">
-  <div><h1>Living Domain Pulse</h1><p>One continuously updated GEO / AEO / SEO view for this domain. Each refresh appends a new immutable observation to the same report history.</p></div>
-  <form method="post" action="{{ url_for('generate_full_web_report', domain=site.domain) }}"><button class="primary">Refresh Living Pulse</button></form>
+  <div><h1>Living Domain Pulse</h1><p>The live dataset updates when reportable evidence materially moves. Historical snapshots preserve the baseline and each movement.</p></div>
+  <a class="button primary" href="{{ url_for('report_page_select', domain=site.domain) }}">Review pages and run report</a>
 </div>
-<div class="panel report-workflow-note"><p><strong>{{ site.domain }} is ready.</strong> Crawl, GEO/AEO inspection and other evidence retrieval happen internally as needed.</p><p><a href="{{ url_for('domain_sources', domain=site.domain) }}">Add / select sources</a> to expand monitoring coverage. Historical observations are retained; they are not separate client reports.</p></div>
+<div class="panel report-workflow-note"><p><strong>{{ site.domain }} is ready.</strong> Crawl, GEO/AEO inspection and other evidence retrieval happen internally as needed.</p><p><a href="{{ url_for('domain_sources', domain=site.domain) }}">Add / select sources</a> to expand monitoring coverage. Historical snapshots are retained separately from the evolving live dataset.</p><p><a class="button small" href="{{ url_for('admin_live_dataset_export', domain=site.domain) }}">Export live dataset (JSON)</a></p></div>
 
 {% if active_jobs %}
 <h2>Active work</h2>
@@ -23,6 +23,25 @@
       {% endif %}
       <form method="post" action="{{ url_for('domain_job_cancel', domain=site.domain, job_id=job.id) }}" style="display:inline"><button type="submit">Cancel</button></form>
     </td>
+  </tr>
+  {% endfor %}
+  </tbody></table>
+</section>
+{% endif %}
+
+{% if monitoring_runs %}
+<h2>Run history</h2>
+<p>Every run is logged. No-movement runs are inactive and do not create snapshots; incomplete and failed runs are shown separately.</p>
+<section class="panel">
+  <table><thead><tr><th>Run timestamp</th><th>Outcome</th><th>Status</th><th>Snapshot</th><th>Details</th></tr></thead><tbody>
+  {% for run in monitoring_runs|reverse %}
+  {% set outcome = run.result_ref.run_outcome or ('no_movement' if run.publication_status == 'no_movement' else 'incomplete' if run.status == 'partial' else 'failed' if run.status in ['failed','cancelled'] else 'movement' if run.publication_status == 'published' else 'incomplete') %}
+  <tr {% if outcome == 'no_movement' %}style="opacity:.55"{% endif %}>
+    <td>{{ run.completed_at or run.started_at or run.queued_at or run.created_at }}</td>
+    <td>{% if outcome == 'no_movement' %}<span aria-label="No evidence movement">No movement · inactive</span>{% elif outcome == 'movement' %}{{ 'Baseline' if (run.result_ref.snapshot_id or run.result_ref.report_id) == baseline_report_id else 'Movement' }}{% else %}{{ outcome|title }}{% endif %}</td>
+    <td>{{ run.status }}</td>
+    <td>{% if run.result_ref.snapshot_id or run.result_ref.report_id %}<code>{{ run.result_ref.snapshot_id or run.result_ref.report_id }}</code>{% else %}—{% endif %}</td>
+    <td>{{ run.error.message if run.error and run.error.message else run.result_ref.publication or '—' }}</td>
   </tr>
   {% endfor %}
   </tbody></table>

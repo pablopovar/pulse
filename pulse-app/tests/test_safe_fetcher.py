@@ -65,6 +65,34 @@ def test_dns_private_ipv6_blocked(monkeypatch):
         SafeFetcher(session=FakeSession([])).get("https://example.com/")
 
 
+def test_explicit_private_host_override_allows_exact_host_on_https(monkeypatch):
+    def unexpected_dns(*args, **kwargs):
+        raise AssertionError("trusted mapping should pin the address without DNS")
+    monkeypatch.setattr(socket, "getaddrinfo", unexpected_dns)
+    fetcher = SafeFetcher(trusted_private_hosts={"example.com": "192.168.1.214"})
+    assert fetcher.resolve_and_validate("https://example.com/") == (
+        "example.com", ("192.168.1.214",)
+    )
+
+
+def test_private_host_override_is_restricted_to_standard_web_port():
+    fetcher = SafeFetcher(trusted_private_hosts={"example.com": "192.168.1.214"})
+    with pytest.raises(UnsafeDestination, match="standard web ports"):
+        fetcher.resolve_and_validate("https://example.com:8080/")
+
+
+def test_private_host_override_does_not_allow_other_private_destinations(monkeypatch):
+    _public_dns(monkeypatch, "192.168.1.214")
+    fetcher = SafeFetcher(trusted_private_hosts={"allowed.example": "192.168.1.214"})
+    with pytest.raises(UnsafeDestination):
+        fetcher.resolve_and_validate("https://other.example/")
+
+
+def test_private_host_override_rejects_non_private_mapping():
+    with pytest.raises(RuntimeError, match="private-IP"):
+        SafeFetcher(trusted_private_hosts={"example.com": "8.8.8.8"})
+
+
 def test_redirect_to_private_blocked_before_second_request(monkeypatch):
     _public_dns(monkeypatch)
     session = FakeSession([FakeResponse(302, {"Location": "http://127.0.0.1/admin"}, [])])

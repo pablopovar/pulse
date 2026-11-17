@@ -38,8 +38,14 @@ services:
       DATAFORSEO_KILL_SWITCH: "${DATAFORSEO_KILL_SWITCH:-0}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+      - "povarchik.com:192.168.1.214"
+      - "pulse.povarchik.com:192.168.1.214"
+      - "mindfulheads.org:192.168.1.214"
+      - "purpledogwalkers.com:192.168.1.214"
+      - "teachmeprezi.com:192.168.1.214"
+      - "wowprezi.com:192.168.1.214"
     ports:
-      - "4018:4018"
+      - "127.0.0.1:4018:4018"
     volumes:
       - opengsc-data:/data/opengsc:ro
       - audit-data:/data/audit
@@ -64,6 +70,12 @@ services:
       DATAFORSEO_KILL_SWITCH: "${DATAFORSEO_KILL_SWITCH:-0}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
+      - "povarchik.com:192.168.1.214"
+      - "pulse.povarchik.com:192.168.1.214"
+      - "mindfulheads.org:192.168.1.214"
+      - "purpledogwalkers.com:192.168.1.214"
+      - "teachmeprezi.com:192.168.1.214"
+      - "wowprezi.com:192.168.1.214"
     command: ["python", "-m", "jobs.worker"]
     volumes:
       - opengsc-data:/data/opengsc:ro

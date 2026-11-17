@@ -62,7 +62,7 @@ def test_manual_ai_payload_parser_has_one_owner():
     targets = [
         APP / "app.py",
         APP / "services" / "manual_ai_report.py",
-        APP / "services" / "manual_ai_payload.py",
+        APP / "entities" / "ai_observations" / "payload.py",
     ]
     owners = []
     legacy = []
@@ -75,5 +75,5 @@ def test_manual_ai_payload_parser_has_one_owner():
                 owners.append(str(path.relative_to(APP)))
             if node.name in {"_parse_payload", "_parse_manual_provider_payload", "parse_payload"}:
                 legacy.append((str(path.relative_to(APP)), node.name))
-    assert owners == ["services/manual_ai_payload.py"]
+    assert owners == ["entities/ai_observations/payload.py"]
     assert legacy == []

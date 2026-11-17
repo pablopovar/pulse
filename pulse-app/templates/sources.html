@@ -28,42 +28,23 @@
   </form>
 </section>
 
-<section class="panel source-domain-settings" id="report-appearance">
-  <h2>Report appearance</h2>
-  <p>Choose the skin for {{ site.domain }}. Custom light and dark CSS are saved as this domain's own files and apply to its dashboard and client reports.</p>
-  {% if message and ('skin' in message|lower or 'css' in message|lower) %}<p class="notice" role="status">{{ message }}</p>{% endif %}
-  <form method="post" action="{{ url_for('save_domain_skin', domain=site.domain) }}" class="source-domain-settings-form skin-settings-form">
-    <label for="skinMode"><span>Theme for this domain</span></label>
-    <select id="skinMode" name="skin_mode">
-      <option value="basic" {% if domain_skin.mode == 'basic' %}selected{% endif %}>Basic</option>
-      <option value="custom" {% if domain_skin.mode == 'custom' %}selected{% endif %}>Custom light and dark themes</option>
-    </select>
-    <label for="skinLightCss"><span>Light-theme CSS for {{ site.domain }}</span></label>
-    <textarea id="skinLightCss" name="skin_light_css" rows="12" spellcheck="false" placeholder=":root {&#10;  --skin-brand: #b5313f;&#10;  --skin-brand-strong: #922633;&#10;}">{{ domain_skin.light_css }}</textarea>
-    <label for="skinDarkCss"><span>Dark-theme CSS for {{ site.domain }}</span></label>
-    <textarea id="skinDarkCss" name="skin_dark_css" rows="12" spellcheck="false" placeholder="html[data-theme=&quot;dark&quot;] {&#10;  --skin-brand: #bf5864;&#10;  --skin-workspace: #171419;&#10;}">{{ domain_skin.dark_css }}</textarea>
-    <p class="research-help">Pulse loads the matching file when Display is Light, Dark, or follows your system. Basic remains available when you switch themes. Each custom file is added after the basic skin, so you can change colors and add layout rules.</p>
-    <div class="skin-settings-actions">
-      <button type="submit" class="primary">Save report appearance</button>
-      <a class="button" href="{{ url_for('reports', domain=site.domain) }}">View reports</a>
-    </div>
-  </form>
-</section>
 
-<section class="panel source-domain-settings">
-  <h2>Monitoring scope</h2>
-  <p>These are the pages, topics and comparisons Pulse should preserve as explicit monitoring context. One item per line. Priority-page URLs are promoted in the initial crawl; the rest are captured with each report for transparent scope.</p>
+
+<details class="panel source-domain-settings collapsible-settings" id="monitoring-scope">
+  <summary>Monitoring scope &amp; applicability</summary>
+  <div class="collapsible-settings-body">
+  <p>These settings are saved with each run. Priority-page URLs are validated and promoted in the initial crawl. Topics, page groups, and monitored AI questions are preserved as report context; questions are not sent to AI providers automatically.</p>
   <form method="post" action="{{ url_for('save_report_scope', domain=site.domain) }}" class="source-domain-settings-form">
+    <label><span>Known brand aliases / alternate names</span><textarea name="brand_aliases" rows="3" placeholder="Alternate name one\nAlternate brand name two">{{ (client_config.brand_aliases or [])|join('\n') }}</textarea><small>One name per line. Mentions of a configured name count as mentions of this domain’s brand; crawled pages provide supporting evidence.</small></label>
     <label><span>Priority pages (URLs)</span><textarea name="priority_pages" rows="4" placeholder="https://example.com/investors/">{{ (client_config.priority_pages or [])|join('\n') }}</textarea></label>
     <label><span>Target topics</span><textarea name="target_topics" rows="3" placeholder="Capital allocation&#10;Project evidence">{{ (client_config.target_topics or [])|join('\n') }}</textarea></label>
-    <label><span>Competitors or comparison set</span><textarea name="competitors" rows="3">{{ (client_config.competitors or [])|join('\n') }}</textarea></label>
     <label><span>Page groups</span><textarea name="page_groups" rows="3" placeholder="Investor pages&#10;Technical evidence">{{ (client_config.page_groups or [])|join('\n') }}</textarea></label>
     <label><span>Monitored AI questions</span><textarea name="monitored_ai_prompts" rows="4">{{ (client_config.monitored_ai_prompts or [])|join('\n') }}</textarea></label>
     <button type="submit">Save Monitoring Scope</button>
   </form>
 </section>
 
-<section class="panel source-domain-settings" id="applicability">
+<div class="source-domain-settings" id="applicability">
   <h2>Applicability</h2>
   <p>Enable an optional check family only when it belongs to this domain's content strategy. Disabled checks are reported as not applicable in future observations, rather than as missing content.</p>
   <form method="post" action="{{ url_for('save_domain_applicability', domain=site.domain) }}" class="source-domain-settings-form">
@@ -84,7 +65,9 @@
     <button type="submit">Save page type</button>
   </form>
   {% if page_type_overrides %}<p class="research-help"><strong>Current overrides:</strong> {% for url, page_type in page_type_overrides.items() %}<code>{{ url }}</code> → {{ page_type|replace('_', ' ') }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
-</section>
+</div>
+  </div>
+</details>
 
 <section class="panel source-domain-settings">
   <h2>Client report access</h2>
@@ -99,29 +82,27 @@
 
 <form method="post" action="{{ url_for('domain_sources', domain=site.domain) }}">
   <section class="panel source-connection-guidance" role="note">
-    <h2>Source selection and connection are separate</h2>
+    <h2>Integrations</h2>
     <p>Selecting a source records that it belongs in this domain's report scope. It does not connect an account, authorize access, or turn on a provider. The connection status and setup path are shown on each source card.</p>
   </section>
-  <div class="source-grid">
-    {% for source in sources %}
-    {% if source.key == 'manual_ai' %}
-    <div class="source-card source-card-manual">
-      <div class="source-card-head">
-        <input type="checkbox" name="selected" value="{{ source.key }}" {% if source.selected %}checked{% endif %}>
-        <strong>{{ source.name }}</strong>
-        <span class="source-status source-status-{{ source.status_class }}">{{ source.status }}</span>
-      </div>
-      <p>{{ source.description }}</p>
-      <p><strong>Connection:</strong> {{ source.connector_status }}</p>
-      {% if source.detail %}<small>{{ source.detail }}</small>{% endif %}
-      <div class="source-card-actions">
-        <a class="button small" href="{{ url_for('manual_ai_source', domain=site.domain) }}">Open</a>
-      </div>
+  {% for source in sources %}{% if source.key == 'manual_ai' %}
+  <section class="panel manual-ai-source-section">
+    <div class="source-card-head">
+      <input type="checkbox" name="selected" value="{{ source.key }}" {% if source.selected %}checked{% endif %}>
+      <h2>{{ source.name }}</h2>
+      <span class="source-status source-status-{{ source.status_class }}">{{ source.status }}</span>
     </div>
-    {% else %}
+    <p>{{ source.description }}</p>
+    <p><strong>Connection:</strong> {{ source.connector_status }}</p>
+    {% if source.detail %}<small>{{ source.detail }}</small>{% endif %}
+    <div class="source-card-actions"><a class="button small" href="{{ url_for('manual_ai_source', domain=site.domain) }}">Open Manual AI Responses</a></div>
+  </section>
+  {% endif %}{% endfor %}
+  <div class="source-grid">
+    {% for source in sources %}{% if source.key != 'manual_ai' %}
     <label class="source-card">
       <div class="source-card-head">
-        {% if source.connection_kind == 'unavailable' and not source.selected %}
+      {% if source.connection_kind == 'unavailable' and not source.selected and source.key not in ['ga4'] %}
         <input type="checkbox" value="{{ source.key }}" disabled aria-label="{{ source.name }} connector unavailable">
         {% else %}
         <input type="checkbox" name="selected" value="{{ source.key }}" {% if source.selected %}checked{% endif %} aria-label="Include {{ source.name }} when connected">
@@ -136,14 +117,15 @@
       <div class="source-card-actions"><a class="button small" href="{{ url_for('dataforseo_extension', domain=site.domain) }}">Configure / enable DataForSEO</a></div>
       {% elif source.key == 'gsc' and source.connection_kind == 'external_read_only' %}
       <small>Connect or select the Google Search Console property in OpenGSC; Pulse reads the linked property data.</small>
-      {% elif source.key in ['ga4', 'semrush', 'google_apis'] %}
+      {% elif source.key == 'ga4' %}
+      <small>Selection records that this domain wants GA4 in scope. A GA4 connection is not yet available, so no GA4 data will be reported until a connector is configured.</small>
+      {% elif source.key in ['semrush', 'google_apis'] %}
       <small>This source cannot be enabled in this Pulse build because its connector is not implemented.</small>
       {% elif source.key in ['chatgpt', 'claude', 'gemini'] %}
       <small>Use Manual AI Responses to collect provider answers; API connection is not available here.</small>
       {% endif %}
     </label>
-    {% endif %}
-    {% endfor %}
+    {% endif %}{% endfor %}
   </div>
   <section class="panel source-custom">
     <h2>Other source</h2>
@@ -158,6 +140,30 @@
     <a class="button" href="{{ url_for('reports', domain=site.domain) }}">Skip / Continue</a>
   </div>
 </form>
+
+<details class="panel source-domain-settings collapsible-settings" id="report-appearance">
+  <summary>Report appearance</summary>
+  <div class="collapsible-settings-body">
+  <p>Choose the skin for {{ site.domain }}. Custom light and dark CSS are saved as this domain's own files and apply to its dashboard and client reports.</p>
+  {% if message and ('skin' in message|lower or 'css' in message|lower) %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+  <form method="post" action="{{ url_for('save_domain_skin', domain=site.domain) }}" class="source-domain-settings-form skin-settings-form">
+    <label for="skinMode"><span>Theme for this domain</span></label>
+    <select id="skinMode" name="skin_mode">
+      <option value="basic" {% if domain_skin.mode == 'basic' %}selected{% endif %}>Basic</option>
+      <option value="custom" {% if domain_skin.mode == 'custom' %}selected{% endif %}>Custom light and dark themes</option>
+    </select>
+    <label for="skinLightCss"><span>Light-theme CSS for {{ site.domain }}</span></label>
+    <textarea id="skinLightCss" name="skin_light_css" rows="12" spellcheck="false" placeholder=":root {&#10;  --skin-brand: #b5313f;&#10;  --skin-brand-strong: #922633;&#10;}">{{ domain_skin.light_css }}</textarea>
+    <label for="skinDarkCss"><span>Dark-theme CSS for {{ site.domain }}</span></label>
+    <textarea id="skinDarkCss" name="skin_dark_css" rows="12" spellcheck="false" placeholder="html[data-theme=&quot;dark&quot;] {&#10;  --skin-brand: #bf5864;&#10;  --skin-workspace: #171419;&#10;}">{{ domain_skin.dark_css }}</textarea>
+    <p class="research-help">Pulse loads the matching file when Display is Light, Dark, or follows your system. Basic remains available when you switch themes. Each custom file is added after the basic skin, so you can change colors and add layout rules.</p>
+    <div class="skin-settings-actions">
+      <button type="submit" class="primary">Save report appearance</button>
+      <a class="button" href="{{ url_for('reports', domain=site.domain) }}">View reports</a>
+    </div>
+  </form>
+  </div>
+</details>
 
 <section class="panel danger-zone">
   <h2>Danger zone</h2>

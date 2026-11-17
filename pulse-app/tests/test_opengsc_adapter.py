@@ -110,3 +110,37 @@ def test_report_core_excludes_rows_outside_28_day_window(tmp_path):
     data = OpenGSCAdapter(db).report_core("site-1")
     assert data["seo"]["impressions"] == 20
     assert [row["query"] for row in data["keywords"]] == ["current"]
+
+
+def test_report_core_prefers_synced_daily_metrics_without_mixing_grains(tmp_path):
+    db = tmp_path / "opengsc.db"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("CREATE TABLE gsc_keyword_observation (site_id TEXT,query TEXT,page TEXT,impressions INTEGER,clicks INTEGER,position REAL,date TEXT)")
+        con.execute("CREATE TABLE DailyMetric (siteId TEXT,date TEXT,url TEXT,query TEXT,clicks INTEGER,impressions INTEGER,ctr REAL,position REAL)")
+        con.execute("INSERT INTO gsc_keyword_observation VALUES (?,?,?,?,?,?,?)", ("site-1", "stale", "/", 700, 7, 2.0, "2026-08-17"))
+        con.executemany("INSERT INTO DailyMetric VALUES (?,?,?,?,?,?,?,?)", [
+            # Site totals are the only rows used for the 28-day performance rollup.
+            ("site-1", "2026-10-28T00:00:00.000+00:00", "", "", 2, 30, .066, 2.0),
+            ("site-1", "2026-10-29T00:00:00.000+00:00", "", "", 0, 53, 0, 1.830188),
+            # Page-day and query/page aggregates must not inflate site totals.
+            ("site-1", "2026-10-29T00:00:00.000+00:00", "https://example.com/a", "", 4, 400, .01, 2.4),
+            ("site-1", "2026-10-29T00:00:00.000+00:00", "https://example.com/a", "fresh query", 10, 900, .011, 3.2),
+            ("site-1", "2026-10-29T00:00:00.000+00:00", "https://example.com/b", "fresh query", 1, 100, .01, 4.7),
+        ])
+        con.commit()
+    finally:
+        con.close()
+
+    data = OpenGSCAdapter(db).report_core("site-1")
+    seo = data["seo"]
+    assert seo["period_end"] == "2026-10-29"
+    assert seo["period_start"] == "2026-10-02"
+    assert seo["impressions"] == 83
+    assert seo["clicks"] == 2
+    assert seo["pages"] == 1
+    assert seo["keywords"] == 1
+    assert seo["keyword_window_days"] == 90
+    assert seo["keyword_position_kind"] == "average_90_day"
+    assert data["keywords"][0]["avg_position"] == 3.2
+    assert "latest_position" not in data["keywords"][0]

@@ -77,5 +77,5 @@ def test_every_declared_crawler_issue_title_has_spanish():
         title = node.args[5]
         if isinstance(title, ast.Constant) and isinstance(title.value, str):
             titles.append(title.value)
-    assert len(titles) == 16
+    assert len(titles) == 17
     assert [title for title in titles if translate_text(title, "es") == title] == []

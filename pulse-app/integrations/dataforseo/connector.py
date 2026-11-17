@@ -79,6 +79,12 @@ def _post(con,domain,endpoint,task,requested_items):
         with urllib.request.urlopen(req,timeout=30) as resp:
             payload=json.loads(resp.read().decode("utf-8","replace"))
         tasks=payload.get("tasks") or []
+        if payload.get("status_code") != 20000:
+            raise RuntimeError(str(payload.get("status_message") or "DataForSEO returned a non-success status."))
+        task_errors = [t for t in tasks if t.get("status_code") != 20000]
+        if not tasks or task_errors:
+            details = "; ".join(str(t.get("status_message") or t.get("status_code")) for t in task_errors)
+            raise RuntimeError(details or "DataForSEO returned no completed tasks.")
         cost=sum(float(t.get("cost") or 0) for t in tasks)
         returned=0
         for t in tasks:

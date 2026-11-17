@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from db.sqlite import connect_sqlite
+from entities.ai_observations.opengsc import report_observations, source_state
 
 
 class OpenGSCAdapter:
@@ -277,15 +278,7 @@ class OpenGSCAdapter:
                 'SELECT 1 FROM "ClaritySnapshot" WHERE siteId=? LIMIT 1', (site_id,)
             ).fetchone():
                 out["clarity"] = {"connected": True, "detail": "Microsoft Clarity snapshot available"}
-            if self._exists(con, "AeoCheck") and self._exists(con, "TrackedQuestion"):
-                engines = con.execute(
-                    'SELECT DISTINCT c.engine FROM "AeoCheck" c JOIN "TrackedQuestion" q ON q.id=c.questionId WHERE q.siteId=?',
-                    (site_id,),
-                ).fetchall()
-                found = {str(r["engine"]).lower() for r in engines if r["engine"]}
-                for key in ("chatgpt", "claude", "gemini"):
-                    if key in found:
-                        out[key] = {"connected": True, "detail": f"Stored {key.title()} observations available"}
+            out.update(source_state(con, site_id))
         return out
 
     def report_core(self, site_id: str | None, *, window_days: int = 28) -> dict[str, Any]:
@@ -299,13 +292,112 @@ class OpenGSCAdapter:
         if not site_id or not self.available():
             return data
         with self._connect() as con:
+            # OpenGSC's normal sync writes current GSC data to DailyMetric.
+            # The keyword-observation sidecar is populated separately and can
+            # lag behind a successful sync, so choose the freshest dated source.
+            daily_last = None
+            if self._exists(con, "DailyMetric", "table"):
+                daily_last_row = self._row(
+                    con,
+                    """SELECT MAX(substr(date,1,10)) AS last_date
+                       FROM DailyMetric WHERE siteId=? AND url='' AND query=''""",
+                    (site_id,),
+                ) or {}
+                daily_last = str(daily_last_row.get("last_date") or "") or None
+            observation_last = None
             if self._exists(con, "gsc_keyword_observation"):
                 available = self._row(
                     con,
                     "SELECT MAX(date) AS last_date FROM gsc_keyword_observation WHERE site_id=?",
                     (site_id,),
                 ) or {}
-                last_date = str(available.get("last_date") or "")
+                observation_last = str(available.get("last_date") or "") or None
+
+            try:
+                daily_is_freshest = bool(daily_last and (not observation_last or daily_last >= observation_last[:10]))
+                if daily_is_freshest:
+                    period_end = date.fromisoformat(daily_last)
+                    days = max(1, int(window_days))
+                    period_start = period_end - timedelta(days=days - 1)
+                    start_text, end_text = period_start.isoformat(), period_end.isoformat()
+                    # DailyMetric contains three different grains. Only the
+                    # site-total rows belong in this performance total; page
+                    # daily rows and query/page window aggregates are separate.
+                    summary = self._row(
+                        con,
+                        """SELECT COALESCE(SUM(clicks),0) AS clicks,
+                                  COALESCE(SUM(impressions),0) AS impressions,
+                                  ROUND(MIN(position),1) AS best_position,
+                                  ROUND(MAX(position),1) AS worst_position,
+                                  MIN(substr(date,1,10)) AS first_date,
+                                  MAX(substr(date,1,10)) AS last_date
+                           FROM DailyMetric
+                           WHERE siteId=? AND url='' AND query=''
+                             AND substr(date,1,10)>=? AND substr(date,1,10)<=?""",
+                        (site_id, start_text, end_text),
+                    ) or {}
+                    page_row = self._row(
+                        con,
+                        """SELECT COUNT(DISTINCT url) AS pages
+                           FROM DailyMetric
+                           WHERE siteId=? AND url<>'' AND query=''
+                             AND substr(date,1,10)>=? AND substr(date,1,10)<=?""",
+                        (site_id, start_text, end_text),
+                    ) or {}
+                    query_day_row = self._row(
+                        con,
+                        """SELECT MAX(substr(date,1,10)) AS last_date
+                           FROM DailyMetric WHERE siteId=? AND url<>'' AND query<>''""",
+                        (site_id,),
+                    ) or {}
+                    query_day = str(query_day_row.get("last_date") or "") or None
+                    query_count = 0
+                    keyword_rows = []
+                    if query_day:
+                        query_count_row = self._row(
+                            con,
+                            """SELECT COUNT(DISTINCT query) AS queries FROM DailyMetric
+                               WHERE siteId=? AND url<>'' AND query<>''
+                                 AND substr(date,1,10)=?""",
+                            (site_id, query_day),
+                        ) or {}
+                        query_count = int(query_count_row.get("queries") or 0)
+                        keyword_rows = self._rows(
+                            con,
+                            """SELECT query,url AS page,COALESCE(impressions,0) AS impressions,
+                                      COALESCE(clicks,0) AS clicks,
+                                      ROUND(position,1) AS avg_position,
+                                      '90-day aggregate' AS status
+                               FROM DailyMetric
+                               WHERE siteId=? AND url<>'' AND query<>''
+                                 AND substr(date,1,10)=?
+                               ORDER BY impressions DESC,avg_position ASC,query LIMIT 100""",
+                            (site_id, query_day),
+                        )
+                    summary.update({
+                        "keywords": query_count,
+                        "pages": int(page_row.get("pages") or 0),
+                        "period_start": start_text,
+                        "period_end": end_text,
+                        "window_days": days,
+                        "first_date": summary.get("first_date"),
+                        "last_date": summary.get("last_date"),
+                        "last_available_date": daily_last,
+                        "keyword_window_days": 90 if query_day else None,
+                        "keyword_period_end": query_day,
+                        "keyword_position_kind": "average_90_day" if query_day else None,
+                        "source_table": "DailyMetric",
+                    })
+                    data["seo"] = summary
+                    data["keywords"] = keyword_rows
+                    return data
+            except (ValueError, TypeError):
+                # Fall back to the separately maintained observations if the
+                # synced daily table has malformed dates or an invalid schema.
+                pass
+
+            if self._exists(con, "gsc_keyword_observation"):
+                last_date = str(observation_last or "")
                 try:
                     period_end = date.fromisoformat(last_date)
                 except ValueError:
@@ -384,25 +476,9 @@ class OpenGSCAdapter:
         if not self.available():
             return data
         with self._connect() as con:
-            if site_id and self._exists(con, "TrackedQuestion") and self._exists(con, "AeoCheck"):
-                data["ai_visibility_questions"] = self._rows(
-                    con,
-                    'SELECT id,question,createdAt,lastCheckedAt,lastResults FROM "TrackedQuestion" WHERE siteId=? ORDER BY question',
-                    (site_id,),
-                )
-                checks = self._rows(
-                    con,
-                    """
-                    SELECT q.question,c.engine,c.checkedAt,c.cited,c.url,c.snippet,c.error,
-                           c.status,c.rank,c.model,c.searched,c.answerText,c.citations
-                    FROM "AeoCheck" c JOIN "TrackedQuestion" q ON q.id=c.questionId
-                    WHERE q.siteId=? ORDER BY c.checkedAt DESC,q.question,c.engine
-                    """,
-                    (site_id,),
-                )
-                for row in checks:
-                    row["citations_list"] = self._safe_json(row.get("citations"), [])
-                data["ai_visibility_checks"] = checks
+            questions, checks = report_observations(con, site_id)
+            data["ai_visibility_questions"] = questions
+            data["ai_visibility_checks"] = checks
 
             if site_id and self._exists(con, "TrackedKeyword"):
                 data["rank_tracking"] = self._rows(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import hmac
 import os
 import secrets
@@ -32,6 +33,8 @@ class SecurityConfig:
     admin_password: str
     proxy_header: str
     proxy_value: str
+    auth_bypass_networks: tuple[ipaddress._BaseNetwork, ...]
+    trusted_proxy_networks: tuple[ipaddress._BaseNetwork, ...]
     public_reports_enabled: bool
     revoked_report_ids: frozenset[str]
 
@@ -41,6 +44,19 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _network_list(name: str) -> tuple[ipaddress._BaseNetwork, ...]:
+    values = []
+    for item in os.environ.get(name, "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            values.append(ipaddress.ip_network(item, strict=False))
+        except ValueError as exc:
+            raise RuntimeError(f"{name} contains an invalid network: {item!r}") from exc
+    return tuple(values)
 
 
 def load_security_config() -> SecurityConfig:
@@ -64,6 +80,8 @@ def load_security_config() -> SecurityConfig:
             "PULSE_PROXY_AUTH_HEADER", "X-Pulse-Authenticated"
         ).strip(),
         proxy_value=os.environ.get("PULSE_PROXY_AUTH_VALUE", "1"),
+        auth_bypass_networks=_network_list("PULSE_AUTH_BYPASS_CIDRS"),
+        trusted_proxy_networks=_network_list("PULSE_TRUSTED_PROXY_CIDRS"),
         public_reports_enabled=_env_bool("PULSE_PUBLIC_REPORTS_ENABLED", True),
         revoked_report_ids=revoked,
     )
@@ -123,6 +141,33 @@ def _require_proxy_auth(config: SecurityConfig):
         return None
 
     return ("Reverse-proxy authentication boundary not satisfied.", 401)
+
+
+def _is_auth_bypass_client(config: SecurityConfig) -> bool:
+    """Match direct client IPs or a forwarded client from a trusted proxy only."""
+    try:
+        peer = ipaddress.ip_address(request.remote_addr or "")
+    except ValueError:
+        return False
+
+    is_trusted_proxy = any(peer in network for network in config.trusted_proxy_networks)
+    candidates = [] if is_trusted_proxy else [peer]
+    if is_trusted_proxy:
+        # Apache's mod_proxy appends the connected client to X-Forwarded-For.
+        # Trust only the rightmost address supplied by that configured proxy.
+        forwarded_for = request.headers.get("X-Forwarded-For", "")
+        forwarded = forwarded_for.split(",")
+        if forwarded and forwarded[-1].strip():
+            try:
+                candidates.append(ipaddress.ip_address(forwarded[-1].strip()))
+            except ValueError:
+                pass
+
+    return any(
+        candidate.is_loopback
+        or any(candidate in network for network in config.auth_bypass_networks)
+        for candidate in candidates
+    )
 
 
 def _csrf_token() -> str:
@@ -224,9 +269,10 @@ def configure_security(app):
             return None
 
         if config.mode == "application":
-            auth_response = _require_application_auth(config)
-            if auth_response is not None:
-                return auth_response
+            if not _is_auth_bypass_client(config):
+                auth_response = _require_application_auth(config)
+                if auth_response is not None:
+                    return auth_response
         elif config.mode == "reverse_proxy":
             auth_response = _require_proxy_auth(config)
             if auth_response is not None:
