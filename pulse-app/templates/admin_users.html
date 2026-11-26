@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Users · Pulse{% endblock %}
+{% block content %}
+<div class="heading">
+  <div><h1>Users</h1><p>Manage Pulse administrator accounts. Every account has the same permissions.</p></div>
+</div>
+{% if message %}<div class="notice">{{ message }}</div>{% endif %}
+{% if error %}<div class="notice">{{ error }}</div>{% endif %}
+
+<section class="panel">
+  <h2>Add administrator</h2>
+  <form method="post" action="{{ url_for('admin_users') }}" class="research-form">
+    <label>Name
+      <input type="text" name="name" maxlength="120" autocomplete="name" required>
+    </label>
+    <label>Username / email
+      <input type="email" name="email" maxlength="254" autocomplete="username" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" minlength="12" autocomplete="new-password" required>
+    </label>
+    <button class="primary" type="submit">Add user</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Administrator accounts</h2>
+  {% for user in users %}
+  <article class="panel">
+    <form method="post" action="{{ url_for('admin_user_edit', user_id=user.id) }}" class="research-form">
+      <label>Name
+        <input type="text" name="name" maxlength="120" value="{{ user.name }}" autocomplete="name" required>
+      </label>
+      <label>Username / email
+        <input type="text" inputmode="email" name="email" maxlength="254" value="{{ user.email }}" autocomplete="username" required>
+      </label>
+      <label>New password <small>Leave blank to keep the current password.</small>
+        <input type="password" name="password" minlength="12" autocomplete="new-password">
+      </label>
+      <button type="submit">Save changes</button>
+    </form>
+    <p>Added {{ user.created_at }}</p>
+    <form method="post" action="{{ url_for('admin_user_delete', user_id=user.id) }}" onsubmit="return confirm('Remove this administrator account?');">
+      <button type="submit" {% if users|length <= 1 or current_admin_user.id == user.id %}disabled{% endif %}>Remove user</button>
+      {% if current_admin_user.id == user.id %}<small>Sign in as another administrator to remove this account.</small>{% endif %}
+    </form>
+  </article>
+  {% else %}
+  <p>No administrator accounts are configured. Add an account using the initial administrator credentials in the application environment, then refresh this page.</p>
+  {% endfor %}
+</section>
+{% endblock %}

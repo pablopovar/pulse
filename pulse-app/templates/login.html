@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Sign in · Pulse{% endblock %}
+{% block content %}
+<div class="heading">
+  <div><h1>Sign in to Pulse</h1><p>Use your administrator email and password.</p></div>
+</div>
+{% if error %}<div class="notice">{{ error }}</div>{% endif %}
+<section class="panel" style="max-width: 520px;">
+  <form method="post" action="{{ url_for('admin_login') }}" class="research-form">
+    <label>Name / email
+      <input type="text" name="email" autocomplete="username" required autofocus>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="primary" type="submit">Sign in</button>
+  </form>
+</section>
+{% endblock %}

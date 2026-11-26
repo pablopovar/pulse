@@ -62,18 +62,18 @@ Copy the example file and edit `.env`:
 cp .env.dist .env
 ```
 
-Set at least the Pulse operator credentials and secret in `.env`:
+Set the initial Pulse administrator and session secret in `.env`:
 
 ```dotenv
-PULSE_SECURITY_MODE=application
-PULSE_ADMIN_USERNAME=admin
+PULSE_ADMIN_NAME=Pulse Administrator
+PULSE_ADMIN_EMAIL=admin@example.com
 PULSE_ADMIN_PASSWORD=replace-with-a-long-unique-password
 PULSE_SECRET_KEY=replace-with-a-long-random-secret
-PULSE_SECURE_COOKIES=0
+PULSE_SECURE_COOKIES=1
 DATAFORSEO_KILL_SWITCH=1
 ```
 
-For a local HTTP-only test, `PULSE_SECURE_COOKIES=0` allows the session cookie to work. For an HTTPS deployment, set it to `1`, use a strong unique secret and password, and put Pulse behind a correctly configured HTTPS reverse proxy. Keep `.env` private; it is excluded from Git. Do not use the example password or secret in a real deployment.
+On first startup, Pulse creates this administrator if no administrator account exists yet. Existing installations can continue using `PULSE_ADMIN_USERNAME` as the initial login value when `PULSE_ADMIN_EMAIL` is not configured; if that legacy value is not an email address, edit it from the **Users** page after signing in. Once the first account exists, create and manage all accounts in Pulse rather than changing the bootstrap variables. Use HTTPS for remote access and keep `.env` private; it is excluded from Git. Do not use the example password or secret in a real deployment.
 
 The OpenGSC variables in `.env.dist` are only needed for the corresponding Google sign-in/Search Console setup. Without connected Search Console data, Pulse can still create website crawl reports; those reports will show Search Console evidence as unavailable. DataForSEO is optional and disabled by the example kill switch. If you enable it, configure its credentials and account for provider charges before making requests.
 
@@ -127,7 +127,7 @@ The Living Domain Pulse presents the latest completed observation and its histor
 
 - Keep `.env`, database files, backups, and generated client reports out of public source control.
 - Back up the Pulse SQLite database and report volume before upgrades or destructive maintenance.
-- Pulse’s admin routes use application authentication by default. Public report links are explicit report capabilities; configure report access deliberately. See [the security boundary guide](docs/SECURITY_BOUNDARY.md).
+- Pulse administration uses named administrator accounts with the same permissions for every user. Manage accounts from the **Users** tab. Client report links retain their existing access behavior. See [the security boundary guide](docs/SECURITY_BOUNDARY.md).
 - OpenGSC and Pulse have separate database ownership. Pulse reads OpenGSC’s database read-only; Pulse migrations do not modify OpenGSC’s schema.
 - Report snapshots are intended to preserve the evidence used for a given observation. New collection and analysis create new observations; they do not imply that older source data was refreshed.
 - Use the crawler only for sites you are authorized to assess, and respect the configured crawl policy and the target site’s restrictions.

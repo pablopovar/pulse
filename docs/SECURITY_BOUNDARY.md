@@ -1,76 +1,45 @@
-# Pulse application security boundary
+# Pulse authentication and report access
 
-Pulse has three explicit deployment modes, configured with `PULSE_SECURITY_MODE`.
+## Administrator accounts
 
-## Application-authenticated mode
+Pulse uses named administrator accounts stored in its research database. Every administrator has the same permissions. Sign-in is required for all administration pages regardless of whether the request comes from localhost, a LAN address, or a reverse proxy.
 
-`PULSE_SECURITY_MODE=application`
+The **Users** page lets administrators add, edit, and remove other administrators. Usernames are email addresses. Newly set passwords must contain at least 12 characters. The last administrator account cannot be removed, and an administrator cannot remove their own account while signed in.
 
-This is the default and is required whenever direct access to Pulse cannot be ruled out.
-All management routes require Pulse HTTP Basic authentication.
+On the first startup after migration `0020_admin_users.sql`, Pulse creates an initial administrator only if the users table is empty and the legacy environment values are present:
 
 ```env
-PULSE_SECURITY_MODE=application
-PULSE_ADMIN_USERNAME=pablo
-PULSE_ADMIN_PASSWORD=<long-random-password>
+PULSE_ADMIN_NAME=Administrator name
+PULSE_ADMIN_EMAIL=admin@example.com
+PULSE_ADMIN_PASSWORD=<long-unique-password>
 PULSE_SECRET_KEY=<long-random-secret>
 PULSE_SECURE_COOKIES=1
 ```
 
-If the username or password is missing, management routes fail closed with HTTP 503.
+For existing installations, `PULSE_ADMIN_USERNAME` is accepted as the initial email/login value when `PULSE_ADMIN_EMAIL` is not set. If it contains a legacy non-email username, sign in with that value once, then edit the account on **Users** to use its email address. Bootstrap environment credentials are ignored after an administrator record exists; changes to users are made in Pulse.
 
-## Reverse-proxy-authenticated mode
+The session cookie is HttpOnly and SameSite=Strict. Set `PULSE_SECURE_COOKIES=1` when Pulse is accessed over HTTPS. Keep `PULSE_SECRET_KEY` private and stable across restarts; rotating it signs out all sessions.
 
-`PULSE_SECURITY_MODE=reverse_proxy`
+## Public client reports
 
-Use this only when the reverse proxy is the authentication boundary and direct network access to Pulse's application port is blocked.
-
-```env
-PULSE_SECURITY_MODE=reverse_proxy
-PULSE_PROXY_AUTH_HEADER=X-Pulse-Authenticated
-PULSE_PROXY_AUTH_VALUE=<proxy-controlled-secret-or-assertion>
-PULSE_SECRET_KEY=<long-random-secret>
-PULSE_SECURE_COOKIES=1
-```
-
-The proxy must authenticate the operator, strip any client-supplied assertion header, inject the configured assertion only after authentication, terminate HTTPS, and prevent direct Internet access to Pulse's application port.
-
-## Internal mode
-
-`PULSE_SECURITY_MODE=internal`
-
-This disables application-level management authentication and is valid only on a genuinely isolated trusted network.
-
-## CSRF protection
-
-All state-changing browser requests using `POST`, `PUT`, `PATCH`, or `DELETE` require a per-session CSRF token.
-
-Pulse supplies it to forms as `_csrf_token` and to same-origin `fetch()` mutations as `X-CSRF-Token`.
-The session cookie is HttpOnly, SameSite=Strict, and Secure when `PULSE_SECURE_COOKIES=1`.
-
-## Explicit public report capability
-
-The only routes intentionally outside management authentication are:
-
-- `GET /reports/<report_id>`
-- `GET /reports/_static/<path>`
-- `POST /reports/<report_id>/reply`
-
-The reply route remains CSRF-protected and still obeys the report's discussion-enabled rule.
-A report ID is an explicit bearer capability, not management authentication and not security by obscurity.
-
-Disable all public reports with:
+Administrator sign-in does not change client report access. Published reports retain their existing public report-link behavior and optional per-domain password policy. The public report routes remain separate from administrator sessions. Public report availability can be disabled with:
 
 ```env
 PULSE_PUBLIC_REPORTS_ENABLED=0
 ```
 
-Revoke individual report capabilities with:
+Individual report links can be revoked with:
 
 ```env
 PULSE_REVOKED_REPORT_IDS=id1,id2,id3
 ```
 
-Disabled or revoked report IDs return HTTP 404.
+Disabled or revoked report IDs return HTTP 404. If a domain has report password protection enabled, the report, PDF, exports, and report discussion use the existing password policy.
 
-Everything not explicitly listed as public is management/internal surface.
+## CSRF protection
+
+All state-changing browser requests using `POST`, `PUT`, `PATCH`, or `DELETE` require a per-session CSRF token. Pulse supplies it to forms as `_csrf_token` and to same-origin `fetch()` mutations as `X-CSRF-Token`.
+
+## Deployment
+
+Use HTTPS for remote administrator access. A reverse proxy may terminate TLS and forward requests, but it does not replace Pulse administrator sign-in. Keep the application port private to the trusted deployment network where practical. CIDR values do not grant administrator access.

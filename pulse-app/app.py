@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import csv
 import io
 import zipfile
@@ -54,6 +55,15 @@ from entities.evidence_visualization.localization import localize_report_html, r
 from entities.interpretation.manual_ai_analysis import DEFAULT_ANALYSIS_SYSTEM_PROMPT, list_models as list_manual_ai_analysis_models
 from entities.ai_observations.prompts import manual_ai_default_prompt as build_manual_ai_default_prompt
 from services.security_boundary import configure_security
+from services.admin_users import (
+    AdminUserError,
+    authenticate_admin,
+    bootstrap_admin_user,
+    create_admin_user as persist_admin_user,
+    delete_admin_user as remove_admin_user,
+    list_admin_users as load_admin_users,
+    update_admin_user as persist_admin_user_changes,
+)
 from services.domain_skin import load_skin, rendered_css, save_skin
 from services.applicability_policy import load_page_type_overrides, load_policy, save_page_type_override, save_policy
 from services.public_report_access import access_state as public_report_access_state, disable_access_password, password_valid, set_access_password
@@ -78,6 +88,13 @@ from services.source_inventory import (
 app = Flask(__name__)
 app.config["RESEARCH_DB"] = RESEARCH_DB
 configure_security(app)
+bootstrap_admin_user(
+    RESEARCH_DB,
+    name=os.environ.get("PULSE_ADMIN_NAME", ""),
+    email=os.environ.get("PULSE_ADMIN_EMAIL", "")
+    or os.environ.get("PULSE_ADMIN_USERNAME", ""),
+    password=os.environ.get("PULSE_ADMIN_PASSWORD", ""),
+)
 
 
 
@@ -624,6 +641,97 @@ def index():
     if not sites:
         return render_template("empty.html")
     return redirect(url_for("overview", domain=sites[0]["domain"]))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def admin_login():
+    if request.method == "POST":
+        user = authenticate_admin(
+            RESEARCH_DB,
+            request.form.get("email", ""),
+            request.form.get("password", ""),
+        )
+        if not user:
+            return render_template(
+                "login.html", sites=get_sites(), site=None,
+                error="The email or password was not accepted.",
+            ), 401
+
+        client_report_ids = session.get("_pulse_client_report_ids")
+        session.clear()
+        if isinstance(client_report_ids, dict):
+            session["_pulse_client_report_ids"] = client_report_ids
+        session["_pulse_admin_user_id"] = user["id"]
+        session["_pulse_admin_auth_version"] = user["auth_version"]
+        session.permanent = True
+        session["_pulse_csrf_token"] = secrets.token_urlsafe(32)
+        return redirect(url_for("index"))
+
+    return render_template(
+        "login.html", sites=get_sites(), site=None, error=""
+    )
+
+
+@app.post("/logout")
+def admin_logout():
+    session.pop("_pulse_admin_user_id", None)
+    session.pop("_pulse_admin_auth_version", None)
+    session["_pulse_csrf_token"] = secrets.token_urlsafe(32)
+    return redirect(url_for("admin_login"))
+
+
+@app.route("/admin/users", methods=["GET", "POST"])
+def admin_users():
+    message = request.args.get("message", "").strip()
+    error = ""
+    if request.method == "POST":
+        try:
+            persist_admin_user(
+                RESEARCH_DB,
+                name=request.form.get("name", ""),
+                email=request.form.get("email", ""),
+                password=request.form.get("password", ""),
+            )
+            return redirect(url_for("admin_users", message="Administrator added."))
+        except AdminUserError as exc:
+            error = str(exc)
+
+    return render_template(
+        "admin_users.html",
+        sites=get_sites(),
+        site=None,
+        users=load_admin_users(RESEARCH_DB),
+        message=message,
+        error=error,
+    )
+
+
+@app.post("/admin/users/<int:user_id>/edit")
+def admin_user_edit(user_id):
+    try:
+        updated = persist_admin_user_changes(
+            RESEARCH_DB,
+            user_id,
+            name=request.form.get("name", ""),
+            email=request.form.get("email", ""),
+            password=request.form.get("password", ""),
+        )
+    except AdminUserError as exc:
+        return redirect(url_for("admin_users", message=str(exc)))
+    if session.get("_pulse_admin_user_id") == user_id:
+        session["_pulse_admin_auth_version"] = updated["auth_version"]
+    return redirect(url_for("admin_users", message="Administrator updated."))
+
+
+@app.post("/admin/users/<int:user_id>/delete")
+def admin_user_delete(user_id):
+    if session.get("_pulse_admin_user_id") == user_id:
+        return redirect(url_for("admin_users", message="Sign in as another administrator before removing this account."))
+    try:
+        remove_admin_user(RESEARCH_DB, user_id)
+    except AdminUserError as exc:
+        return redirect(url_for("admin_users", message=str(exc)))
+    return redirect(url_for("admin_users", message="Administrator removed."))
 
 
 
