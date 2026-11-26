@@ -66,6 +66,7 @@ DEFAULT_POLICY = {
     "included_sitemaps_json": "[]",
     "background_enabled": 1,
     "obey_robots": 1,
+    "render_mode": "http",
 }
 
 
@@ -266,6 +267,9 @@ def update_policy(con, domain: str, values: dict) -> dict:
     for field in ("background_enabled", "obey_robots"):
         if field in values:
             updates[field] = int(bool(values[field]))
+    if "render_mode" in values:
+        mode = str(values["render_mode"] or "http").strip().lower()
+        updates["render_mode"] = mode if mode in {"http", "auto", "browser"} else "http"
     for field in ("allowed_patterns_json", "excluded_patterns_json", "included_sitemaps_json"):
         if field in values:
             raw = values[field]

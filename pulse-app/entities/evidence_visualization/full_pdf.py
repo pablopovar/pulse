@@ -222,6 +222,9 @@ def _build_full_report_pdf(data: dict[str, Any], output_path: Path) -> Path:
     story = []
 
     domain = data["domain"]
+    seo = data.get("seo") or {}
+    gsc_available = bool(seo.get("period_start") and seo.get("period_end"))
+    locale = _PDF_LOCALE.get()
     generated_value = data.get("generated_at")
     if hasattr(generated_value, "strftime"):
         generated = generated_value.strftime("%Y-%m-%d %H:%M UTC")
@@ -235,11 +238,23 @@ def _build_full_report_pdf(data: dict[str, Any], output_path: Path) -> Path:
         "Domain", parent=S["subtitle"], fontSize=17, leading=21, textColor=BLUE
     )))
     story.append(Spacer(1, 8*mm))
-    story.append(_P(
-        "Client-facing audit combining observed Google Search Console visibility, "
-        "technical crawl evidence, and structured GEO/AEO findings.",
-        S["subtitle"],
-    ))
+    if locale.startswith("es"):
+        cover_scope = (
+            "Informe de evaluación del sitio con evidencia técnica y hallazgos GEO/AEO. "
+            "La visibilidad de búsqueda de Google no está disponible en esta observación."
+            if not gsc_available else
+            "Informe de evaluación del sitio que combina visibilidad observada en Google Search Console, "
+            "evidencia técnica y hallazgos GEO/AEO."
+        )
+    else:
+        cover_scope = (
+            "Client-facing site assessment with technical evidence and structured GEO/AEO findings. "
+            "Google search-visibility data is unavailable in this observation."
+            if not gsc_available else
+            "Client-facing audit combining observed Google Search Console visibility, "
+            "technical crawl evidence, and structured GEO/AEO findings."
+        )
+    story.append(_P(cover_scope, S["subtitle"]))
     story.append(Spacer(1, 55*mm))
     story.append(_P(f"Generated {generated}", S["small"]))
     if data.get("audit"):
@@ -272,13 +287,96 @@ def _build_full_report_pdf(data: dict[str, Any], output_path: Path) -> Path:
             ))
     story.append(_P("Methodology & scope", S["h2"]))
     story.append(_P(METHODOLOGY, S["body"]))
+    provenance = data.get("collection_provenance") or {}
+    if provenance:
+        story.append(_P("Evidence collection and coverage", S["h2"]))
+        locale = _PDF_LOCALE.get()
+        summary = provenance.get("summary_es" if locale.startswith("es") else "summary_en") or provenance.get("summary_es") or provenance.get("summary_en") or ""
+        if summary:
+            story.append(_P(summary, S["body"]))
+        detail_key = "details_es" if locale.startswith("es") else "details_en"
+        details = provenance.get(detail_key) or provenance.get("details_es") or provenance.get("details_en") or []
+        for detail in details:
+            story.append(_P("• " + str(detail), S["small"]))
+
+    manual_ai = data.get("manual_ai_snapshot") or data.get("manual_ai_source") or {}
+    if manual_ai:
+        story.append(_P("AI visibility evidence", S["h2"]))
+        locale = _PDF_LOCALE.get()
+        observed_runs = int(manual_ai.get("provider_runs") or 0)
+        expected_runs = int(manual_ai.get("expected_provider_runs") or 6)
+        valid_runs = int(manual_ai.get("valid_json_providers") or 0)
+        answers = int(manual_ai.get("answer_count") or 0)
+        if locale.startswith("es"):
+            coverage_text = (
+                f"Descubrimiento a ciegas (fase 1): se recibieron respuestas de {observed_runs} de los "
+                f"{expected_runs} bloques proveedor-fase previstos; {valid_runs} respuestas pasaron la "
+                f"validación estructural y aportaron {answers} respuestas utilizables. La fase 2, con la "
+                "marca nombrada, no está incluida en esta observación."
+            )
+        else:
+            coverage_text = (
+                f"Blind discovery (Phase 1): {observed_runs} of {expected_runs} provider-phase "
+                f"responses supplied; {valid_runs} structurally valid responses and {answers} usable "
+                "question answers. Named-brand interpretation (Phase 2) is not included in this observation."
+            )
+        story.append(_P(coverage_text, S["small"]))
+        review_note = provenance.get("ai_review_es" if locale.startswith("es") else "ai_review_en") or provenance.get("ai_review_es") or provenance.get("ai_review_en") or ""
+        if review_note:
+            review_heading = "Revisión del texto original" if locale.startswith("es") else "Review of original response text"
+            story.append(_P(review_heading, S["small"]))
+            story.append(_P(review_note, S["small"]))
+        analysis_text = str(manual_ai.get("analysis_text") or "").strip()
+        if manual_ai.get("analysis_current") and manual_ai.get("analysis_status") == "success" and analysis_text:
+            try:
+                parsed_analysis = json.loads(analysis_text)
+            except (TypeError, ValueError):
+                parsed_analysis = {}
+            if isinstance(parsed_analysis, dict):
+                analysis_body = parsed_analysis.get("análisis") or parsed_analysis.get("analysis") or parsed_analysis
+                if not isinstance(analysis_body, dict):
+                    analysis_body = {}
+                if locale.startswith("es"):
+                    sections = (
+                        ("Observaciones clave · fase 1", "observaciones_clave_fase_1", "key_observations"),
+                        ("Diferencias entre proveedores", "diferencias_entre_proveedores_fase_1", "provider_differences"),
+                        ("Qué significa", "qué_significa", "what_this_means"),
+                    )
+                else:
+                    sections = (
+                        ("Key observations · Phase 1", "key_observations", "observaciones_clave_fase_1"),
+                        ("Provider differences", "provider_differences", "diferencias_entre_proveedores_fase_1"),
+                        ("What this means", "what_this_means", "qué_significa"),
+                    )
+                for heading, key, alternate_key in sections:
+                    points = analysis_body.get(key) or analysis_body.get(alternate_key) or []
+                    if points:
+                        story.append(_P(heading, S["small"]))
+                        if isinstance(points, dict):
+                            rendered_points = [
+                                f"{label}: {value}" for label, value in points.items()
+                                if isinstance(value, str) and value.strip()
+                            ]
+                        elif isinstance(points, list):
+                            rendered_points = points
+                        else:
+                            rendered_points = [points]
+                        for point in rendered_points[:4]:
+                            if isinstance(point, str) and point.strip():
+                                story.append(_P("• " + point.strip(), S["small"]))
+            elif locale.startswith("es"):
+                story.append(_P("La interpretación detallada de las respuestas de IA está disponible en el informe en línea.", S["small"]))
+            else:
+                story.append(_P("The detailed interpretation of the AI responses is available in the online report.", S["small"]))
+        elif locale.startswith("es"):
+            story.append(_P("Las respuestas originales se conservaron como evidencia; no hay una interpretación de modelo vigente asociada a esta observación.", S["small"]))
+        else:
+            story.append(_P("Original provider responses are retained as evidence; no current model interpretation is attached to this observation.", S["small"]))
     story.append(_P("GEO / AEO / AIO glossary", S["h2"]))
     for term, definition in GLOSSARY:
         story.append(_P(f"{term}: {definition}", S["small"]))
     story.append(_P("The PDF is intentionally concise. Detailed page-level checks, SEO tables, technical evidence, filters, and historical drill-down remain in the online HTML report.", S["small"]))
-    seo = data.get("seo") or {}
-    gsc_available = bool(seo.get("period_start") and seo.get("period_end"))
-    gsc_unavailable = "Google Search Console not connected"
+    gsc_unavailable = "Google Search Console no conectado" if locale.startswith("es") else "Google Search Console not connected"
     aud = data.get("audit_summary") or {}
     crawl = data.get("crawl") or {}
 
@@ -430,21 +528,24 @@ def _build_full_report_pdf(data: dict[str, Any], output_path: Path) -> Path:
         ], S))
         story.append(Spacer(1, 5*mm))
 
-        rows = [[_P(x,S["tiny"]) for x in ["Page","HTTP","Indexable","Words","Internal links","Schema","Fetch ms"]]]
+        rows = [[_P(x,S["tiny"]) for x in ["Page","HTTP","Capture source","Indexable","Words","Internal links","Schema","Fetch ms"]]]
         for p in data.get("crawl_pages", [])[:100]:
             schema = ", ".join(_safe_json(p.get("schema_types_json"), [])) or "—"
+            capture_method = str(p.get("capture_method") or "http")
+            capture_label = "Operator browser" if capture_method == "operator_browser" else ("Browser renderer" if capture_method == "browser_rendered" else "HTTP")
             rows.append([
                 _P(_short(p.get("path") or p.get("url"), 65), S["tiny"]),
-                _P(p.get("status_code",""), S["tiny"]),
-                _P("yes" if p.get("indexable") else "no", S["tiny"]),
+                _P("Not observed" if capture_method == "operator_browser" else p.get("status_code", ""), S["tiny"]),
+                _P(capture_label, S["tiny"]),
+                _P("Not observed" if capture_method == "operator_browser" else ("yes" if p.get("indexable") else "no"), S["tiny"]),
                 _P(p.get("word_count",0), S["tiny"]),
                 _P(p.get("internal_links",0), S["tiny"]),
                 _P(_short(schema, 45), S["tiny"]),
-                _P(p.get("response_ms",""), S["tiny"]),
+                _P("Not observed" if capture_method == "operator_browser" else p.get("response_ms",""), S["tiny"]),
             ])
         if len(rows) > 1:
-            story.append(_table(rows, [68*mm,14*mm,18*mm,16*mm,20*mm,34*mm,14*mm], font_size=6.1))
-        story.append(_P("Fetch duration covers the HTTP request and response body retrieval; it is not browser load time or Core Web Vitals.", S["tiny"]))
+            story.append(_table(rows, [55*mm,11*mm,23*mm,15*mm,13*mm,17*mm,32*mm,13*mm], font_size=5.8))
+        story.append(_P("Operator browser captures use the rendered page DOM. The origin HTTP status and response headers are not inferred when the browser session does not expose them. Fetch duration is not browser load time or Core Web Vitals.", S["tiny"]))
         link_summary = data.get("crawl_link_summary") or {}
         if link_summary:
             story.append(Spacer(1, 4*mm))

@@ -118,6 +118,21 @@ Acceptance criteria:
 - The report distinguishes presence from quality or usefulness.
 - Missing files are informational unless the operator enables a policy requiring them.
 
+### 2.4 Interstitial challenges and browser-assisted crawling — future task
+
+Problem: some public sites return a JavaScript verification/interstitial page to Pulse's direct HTTP fetcher, while an ordinary browser can complete the page load. Pulse must not audit that interstitial as the site's content or silently treat it as a missing page. This affects URL discovery as well as page capture when robots.txt, sitemaps, or page requests receive the challenge response.
+
+Future work: add a bounded, policy-controlled browser-rendering fallback for likely interstitial responses. Keep direct HTTP as the normal path; detect and record the challenge; attempt standard browser rendering only when justified; and preserve direct-response and rendered-page evidence as separate, timestamped sources. Apply the same URL-safety, domain scope, robots policy, rate, depth, and size limits. Do not use stealth/fingerprint evasion, proxy rotation, CAPTCHA solving, or credentialed access. If the site presents an interactive gate, login, explicit denial, or a challenge that does not clear within the configured wait, stop and report the page as inaccessible pending authorization.
+
+Acceptance criteria:
+
+- A challenge page is identified and never treated as the target page's content.
+- Successful browser rendering records the original response, rendered URL/DOM, observation time, and transport provenance separately.
+- Discovery and report coverage distinguish direct fetch, browser-rendered, blocked, and unknown outcomes.
+- Robots and other crawl restrictions remain effective; inability to read robots.txt is not interpreted as permission.
+- Tests cover normal HTML, a passive self-clearing JavaScript challenge, a persistent challenge, CAPTCHA/login/denial pages, timeouts, redirects, and unsafe subresource/navigation destinations.
+- Runtime verification demonstrates that browser fallback improves Pulse's evidence for permitted pages without claiming that other search or AI crawlers can access them.
+
 ## Phase 3 — Applicability and page understanding
 
 ### 3.1 Page-type classification

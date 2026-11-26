@@ -46,6 +46,14 @@
     <label>Maximum depth
       <input type="number" name="max_crawl_depth" min="0" value="{{ policy.max_crawl_depth }}">
     </label>
+    <label>Page rendering
+      <select name="render_mode">
+        <option value="http" {% if policy.render_mode == 'http' %}selected{% endif %}>HTTP only</option>
+        <option value="auto" {% if policy.render_mode == 'auto' %}selected{% endif %}>Automatic browser fallback</option>
+        <option value="browser" {% if policy.render_mode == 'browser' %}selected{% endif %}>Browser-render selected pages</option>
+      </select>
+    </label>
+    <p class="muted">Browser rendering runs JavaScript for selected pages and remains subject to the crawl’s robots, scope, delay, and page limits.</p>
     <label>
       <input type="checkbox" name="background_enabled" value="1" {% if policy.background_enabled %}checked{% endif %}>
       Background crawling enabled

@@ -138,6 +138,19 @@ def inspect_agent_readiness_sources(
                 })
                 continue
             text = response.content.decode("utf-8", errors="replace")
+            if "text/html" in str(content_type).lower():
+                observations.append({
+                    "name": name, "url": url, "status": "unsupported_content_type",
+                    "http_status": status_code, "bytes": len(response.content),
+                    "content_type": content_type, "headers": headers,
+                    "sha256": hashlib.sha256(response.content).hexdigest(),
+                    "observed_at": now(), "parse_status": "unavailable",
+                    "headings": [], "section_count": 0, "empty_sections": 0,
+                    "malformed_markdown_indicators": False, "duplicate_links": 0,
+                    "off_domain_links": [], "links": [], "content": text,
+                    "error": "Expected a text guidance file but received text/html; the response is not treated as llms.txt content.",
+                })
+                continue
             links = re.findall(r"https?://[^\s)>\]]+", text)
             headings = re.findall(r"^#{1,6}\s+(.+?)\s*$", text, flags=re.M)
             sections = re.split(r"^#{1,6}\s+.+$", text, flags=re.M)

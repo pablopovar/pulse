@@ -161,11 +161,16 @@ def collect_report_data(
             data["crawl_pages"] = _rows(
                 con,
                 """
-                SELECT path,url,status_code,title,description,canonical,
-                       word_count,internal_links,external_links,image_count,images_json,title_count,
-                       images_missing_alt,schema_types_json,indexable,response_ms,error,
-                       content_type,content_bytes,resource_type,response_sha256,audit_status,observed_at,page_type,page_type_confidence
-                FROM crawl_page WHERE crawl_run_id=? ORDER BY path
+                SELECT cp.path,cp.url,cp.status_code,cp.title,cp.description,cp.canonical,
+                       cp.word_count,cp.internal_links,cp.external_links,cp.image_count,cp.images_json,cp.title_count,
+                       cp.images_missing_alt,cp.schema_types_json,cp.indexable,cp.response_ms,cp.error,
+                       cp.content_type,cp.content_bytes,cp.resource_type,cp.response_sha256,cp.audit_status,cp.observed_at,cp.page_type,cp.page_type_confidence,
+                       COALESCE(ro.capture_method,'http') AS capture_method,
+                       COALESCE(ro.capture_metadata_json,'{}') AS capture_metadata_json
+                FROM crawl_page cp
+                LEFT JOIN resource_outcome ro
+                  ON ro.crawl_run_id=cp.crawl_run_id AND ro.requested_url=cp.url
+                WHERE cp.crawl_run_id=? ORDER BY cp.path
                 """,
                 (run_id,),
             )

@@ -271,8 +271,8 @@ def summarize(findings: list[dict[str, Any]], family: str | None = None) -> dict
     }
 
 
-def build_report(raw_url: str, selected_page_type: str = "auto") -> dict[str, Any]:
-    capture = capture_page(raw_url, selected_page_type)
+def build_report(raw_url: str, selected_page_type: str = "auto", *, captured: dict[str, Any] | None = None) -> dict[str, Any]:
+    capture = capture_page(raw_url, selected_page_type, captured=captured)
     findings = evaluate(capture)
     sections: list[dict[str, Any]] = []
     for family in ("GEO", "AEO"):

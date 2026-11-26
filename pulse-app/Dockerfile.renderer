@@ -1,0 +1,19 @@
+FROM python:3.13-slim-bookworm
+
+WORKDIR /app
+COPY requirements.txt .
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r requirements.txt \
+    && pip install --no-cache-dir 'playwright>=1.55,<2' \
+    && playwright install --with-deps chromium \
+    && useradd --create-home --shell /usr/sbin/nologin pulse-renderer \
+    && chown -R pulse-renderer:pulse-renderer /app /home/pulse-renderer /ms-playwright
+
+COPY . .
+USER pulse-renderer
+ENV HOME=/home/pulse-renderer PORT=4020
+EXPOSE 4020
+CMD ["gunicorn", "--bind", "0.0.0.0:4020", "--workers", "1", "--threads", "1", "--timeout", "70", "services.browser_renderer:app"]

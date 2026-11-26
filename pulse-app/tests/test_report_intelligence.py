@@ -112,6 +112,25 @@ class SourceCoverageTests(unittest.TestCase):
         self.assertEqual(states["ga4"], "missing")
         self.assertEqual(states["clarity"], "connected")
 
+    def test_failed_sitemap_attempts_are_not_reported_as_connected(self):
+        rows = data_coverage({
+            "sitemap": [
+                {"requested_url": "https://example.com/sitemap.xml", "parse_status": "failed", "parse_error": "received HTML"},
+                {"requested_url": "https://example.com/sitemap_index.xml", "parse_status": "failed", "parse_error": "received HTML"},
+            ],
+            "source_inventory": [{"key": "sitemap", "selected": False, "status": "Not selected"}],
+        })
+        sitemap = next(row for row in rows if row["key"] == "sitemap")
+        self.assertEqual(sitemap["state"], "failed")
+        self.assertIn("none returned a usable inventory", sitemap["detail"])
+
+    def test_successfully_parsed_sitemap_source_is_connected(self):
+        rows = data_coverage({
+            "sitemap": [{"parse_status": "parsed", "observed_at": "2026-11-18T00:00:00Z"}],
+            "sitemap_urls": [],
+        })
+        self.assertEqual(next(row for row in rows if row["key"] == "sitemap")["state"], "connected")
+
 
 if __name__ == "__main__":
     unittest.main()

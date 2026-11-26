@@ -145,6 +145,24 @@ def test_agent_readiness_http_404_is_absent_not_guidance():
     assert rows[1]["status"] == "available"
 
 
+def test_agent_readiness_html_interstitial_is_not_available_guidance():
+    fetcher = FakeFetcher({
+        "https://example.com/llms.txt": Resp(
+            b"<!doctype html><title>One moment, please...</title><p>Checking your browser</p>",
+            200,
+            {"content-type": "text/html; charset=utf-8"},
+        ),
+        "https://example.com/llms-full.txt": Resp(
+            b"# Valid guidance", 200, {"content-type": "text/plain; charset=utf-8"}
+        ),
+    })
+    rows = inspect_agent_readiness_sources("example.com", fetcher=fetcher)
+    assert rows[0]["status"] == "unsupported_content_type"
+    assert rows[0]["content"] == "<!doctype html><title>One moment, please...</title><p>Checking your browser</p>"
+    assert "text/html" in rows[0]["error"]
+    assert rows[1]["status"] == "available"
+
+
 def test_malformed_root_xml_fails():
     fetcher = FakeFetcher({"https://example.com/sitemap.xml": "<broken"})
     with pytest.raises(Exception):

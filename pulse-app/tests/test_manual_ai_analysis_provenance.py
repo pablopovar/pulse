@@ -63,6 +63,40 @@ def test_empty_evidence_is_rejected_before_analysis_provider_call(monkeypatch):
         run_analysis({}, "test-model", "prompt")
 
 
+@pytest.mark.parametrize(
+    ("model", "expected_effort"),
+    [("gpt-4.1-mini", False), ("gpt-5-mini", True), ("o3-mini", True)],
+)
+def test_openai_reasoning_effort_is_sent_only_to_supported_model_families(
+    monkeypatch, model, expected_effort
+):
+    response = json.dumps({
+        "schema_version": "ai-visibility-brand-run.v1",
+        "phase": "phase_2",
+        "results": [{"question": "What is Example?", "answer": "A supported answer."}],
+    })
+    source = {
+        "phase2_state2_prompt_text": "1. What is Example?\nRequirements:\nReturn only JSON",
+        "phase2_state2_chatgpt_response": response,
+    }
+    captured = {}
+
+    monkeypatch.setattr(
+        "reports.manual_ai_analysis._analysis_endpoint",
+        lambda _provider: ("https://api.openai.com/v1/chat/completions", "test-key"),
+    )
+
+    def fake_http_json(_url, *, body, **_kwargs):
+        captured.update(body)
+        return {"choices": [{"message": {"content": "Analysis complete."}}]}
+
+    monkeypatch.setattr("reports.manual_ai_analysis._http_json", fake_http_json)
+    assert run_analysis(
+        source, model, "system prompt", provider="openai", reasoning_effort="high"
+    ) == "Analysis complete."
+    assert ("reasoning_effort" in captured) is expected_effort
+
+
 def test_analysis_packet_counts_configured_alias_as_phase_one_brand_visibility():
     response = json.dumps({
         "schema_version": "ai-visibility-discovery-run.v1",

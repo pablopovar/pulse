@@ -151,6 +151,7 @@ def run_crawl(job, worker_id):
         execution_run_id=job["id"],
         worker_id=worker_id,
         priority_urls=p.get("priority_urls") or [],
+        browser_captures=p.get("browser_captures") or {},
     )
     with connect_sqlite(RESEARCH_DB, readonly=True) as con:
         row = con.execute("SELECT status,error FROM crawl_run WHERE id=?", (run_id,)).fetchone()

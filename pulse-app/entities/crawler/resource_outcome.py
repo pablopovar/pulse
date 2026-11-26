@@ -92,7 +92,8 @@ def persist_resource_outcome(con, *, crawl_run_id: int | None, domain: str, outc
           resource_type,response_size,response_sha256,response_headers_json,response_body,
           body_retained,etag,last_modified,redirect_chain_json,discovered_at,observed_at,
           crawl_state,audit_state,failure_kind,reason,duplicate_or_canonical_target,created_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ,capture_method,capture_metadata_json
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(crawl_run_id,requested_url) DO UPDATE SET
           final_url=excluded.final_url,http_status=excluded.http_status,content_type=excluded.content_type,
           resource_type=excluded.resource_type,response_size=excluded.response_size,
@@ -101,7 +102,8 @@ def persist_resource_outcome(con, *, crawl_run_id: int | None, domain: str, outc
           last_modified=excluded.last_modified,redirect_chain_json=excluded.redirect_chain_json,
           observed_at=excluded.observed_at,crawl_state=excluded.crawl_state,audit_state=excluded.audit_state,
           failure_kind=excluded.failure_kind,reason=excluded.reason,
-          duplicate_or_canonical_target=excluded.duplicate_or_canonical_target
+          duplicate_or_canonical_target=excluded.duplicate_or_canonical_target,
+          capture_method=excluded.capture_method,capture_metadata_json=excluded.capture_metadata_json
         """,
         (crawl_run_id, domain, outcome.get("requested_url", ""), outcome.get("final_url", ""), outcome.get("http_status"),
          outcome.get("content_type", ""), outcome.get("resource_type", "unsupported"), int(outcome.get("response_size") or 0),
@@ -109,7 +111,8 @@ def persist_resource_outcome(con, *, crawl_run_id: int | None, domain: str, outc
          int(bool(outcome.get("body_retained"))), outcome.get("etag", ""), outcome.get("last_modified", ""),
          json_dumps(outcome.get("redirect_chain") or []), outcome.get("discovered_at", ""), observed,
          outcome.get("crawl_state", "discovered"), outcome.get("audit_state", ""), outcome.get("failure_kind", ""),
-         outcome.get("reason", ""), outcome.get("duplicate_or_canonical_target", ""), observed),
+         outcome.get("reason", ""), outcome.get("duplicate_or_canonical_target", ""), observed,
+         outcome.get("capture_method", "http"), json_dumps(outcome.get("capture_metadata") or {})),
     )
 
 

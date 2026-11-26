@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import base64
 import hashlib
 import io
 import json
@@ -22,6 +23,7 @@ from entities.crawler.discovery import discover_domain_sitemap, discover_sitemap
 from entities.crawler.discovery import discover_domain_sitemap_inventory
 from services.page_types import classify_page_type
 from entities.crawler.resource_outcome import normalize_resource_type, persist_resource_outcome, response_evidence
+from entities.crawler.browser_capture import BrowserCaptureError, capture_in_browser, looks_like_interstitial
 from entities.crawler.frontier import (
     frontier_counts,
     get_policy,
@@ -875,7 +877,7 @@ def persist_page(con, run_id, domain, requested_url, robots_allowed, result, par
             duplicate_of = exact["url"]
             duplicate_reason = "exact_content_duplicate"
     indexable = int(
-        bool((status == 304 and prior and not prior["noindex"]) or (status and 200 <= status < 300))
+        bool(not _failure_kind(result) and ((status == 304 and prior and not prior["noindex"]) or (status and 200 <= status < 300)))
         and robots_allowed
         and "noindex" not in robots_meta
     )
@@ -962,7 +964,9 @@ def persist_page(con, run_id, domain, requested_url, robots_allowed, result, par
         add_issue(con, run_id, requested_url, "http_error", "high", "Page returned an HTTP error", str(status or result.get("error") or "fetch failed"))
     if status and status != 304 and 300 <= status < 400:
         add_issue(con, run_id, requested_url, "redirect", "medium", "Page redirects", final_url)
-    if resource_type == "html" and status and 200 <= status < 300:
+    if result.get("capture_method") == "browser_failed":
+        add_issue(con, run_id, requested_url, "browser_capture_failed", "high", "Page could not be rendered in the browser", str(result.get("error") or "Browser rendering failed."))
+    if resource_type == "html" and status and 200 <= status < 300 and not _failure_kind(result):
         if not title:
             add_issue(con, run_id, requested_url, "missing_title", "high", "Missing title tag")
         else:
@@ -1007,6 +1011,8 @@ def persist_page(con, run_id, domain, requested_url, robots_allowed, result, par
         "reason": result.get("error") or duplicate_reason or evidence.get("reason", ""),
         "duplicate_or_canonical_target": duplicate_of,
         "redirect_chain": result.get("redirect_chain") or [],
+        "capture_method": result.get("capture_method", "http"),
+        "capture_metadata": result.get("capture_metadata") or {},
     })
     persist_resource_outcome(con, crawl_run_id=run_id, domain=domain, outcome=evidence)
     if inventory_id is not None:
@@ -1122,6 +1128,7 @@ def crawl_worker(
     execution_run_id=None,
     worker_id=None,
     priority_urls=None,
+    browser_captures=None,
 ):
     """Run one bounded crawl batch from the persistent classified frontier."""
 
@@ -1234,6 +1241,7 @@ def crawl_worker(
         con.commit()
 
     processed = 0
+    browser_captures = browser_captures if isinstance(browser_captures, dict) else {}
     consecutive_failures = 0
     circuit_open = False
     max_failures = int(policy["max_consecutive_failures"])
@@ -1289,13 +1297,133 @@ def crawl_worker(
                 }
                 parsed = {}
             else:
-                conditional = {}
-                if item["etag"]:
-                    conditional["If-None-Match"] = item["etag"]
-                if item["last_modified"]:
-                    conditional["If-Modified-Since"] = item["last_modified"]
-                result = fetch(url, conditional_headers=conditional)
-                content_type = result.get("content_type", "").lower()
+                supplied_capture = browser_captures.get(url)
+                if supplied_capture:
+                    try:
+                        capture_body = base64.b64decode(
+                            str(supplied_capture.get("body_base64") or ""), validate=True
+                        )
+                        capture_status = int(supplied_capture.get("status_code") or 0)
+                        capture_type = str(supplied_capture.get("content_type") or "").lower()
+                        capture_final_url = str(supplied_capture.get("final_url") or url)
+                        if len(capture_body) > 1024 * 1024:
+                            raise ValueError("operator browser capture exceeds the 1 MiB retention limit")
+                        if not (200 <= capture_status < 300) or "html" not in capture_type:
+                            raise ValueError("operator browser capture must be a successful HTML response")
+                        if not same_site(capture_final_url, domain):
+                            raise ValueError("operator browser capture final URL is outside the configured domain")
+                        result = {
+                            "ok": True,
+                            "status": capture_status,
+                            "final_url": capture_final_url,
+                            "content_type": str(supplied_capture.get("content_type") or "text/html"),
+                            "content_length": len(capture_body),
+                            "elapsed_ms": 0,
+                            "headers": {
+                                str(k).lower(): str(v)
+                                for k, v in (supplied_capture.get("headers") or {}).items()
+                            },
+                            "body": capture_body,
+                            "error": None,
+                            "redirect_chain": list(supplied_capture.get("redirect_chain") or []),
+                            "capture_method": "operator_browser",
+                            "capture_metadata": {
+                                "source": "operator_browser_session",
+                                "observed_at": str(supplied_capture.get("observed_at") or ""),
+                                "origin_http_status_observed": bool(supplied_capture.get("origin_http_status_observed", False)),
+                                "status_basis": str(supplied_capture.get("status_basis") or "Browser-rendered page; origin HTTP status not captured."),
+                                "provenance_note": str(supplied_capture.get("provenance_note") or ""),
+                            },
+                        }
+                        content_type = result["content_type"].lower()
+                    except (ValueError, TypeError) as exc:
+                        result = {
+                            "ok": False, "status": None, "final_url": url,
+                            "content_type": "text/html", "content_length": 0,
+                            "elapsed_ms": 0, "headers": {}, "body": b"",
+                            "error": f"Invalid operator browser capture: {exc}",
+                            "capture_method": "operator_browser_invalid",
+                        }
+                        content_type = "text/html"
+                else:
+                    result = None
+                if result is None:
+                    conditional = {}
+                    if item["etag"] and str(policy.get("render_mode") or "http") != "browser":
+                        conditional["If-None-Match"] = item["etag"]
+                    if item["last_modified"] and str(policy.get("render_mode") or "http") != "browser":
+                        conditional["If-Modified-Since"] = item["last_modified"]
+                    result = fetch(url, conditional_headers=conditional)
+                    content_type = result.get("content_type", "").lower()
+                    is_html = "html" in content_type or "xhtml" in content_type
+                    mode = str(policy.get("render_mode") or "auto")
+                    direct_body = result.get("body") or b""
+                    direct_text = decode_body(direct_body, result.get("content_type", "")) if direct_body else ""
+                    should_render = bool(
+                        is_html and (
+                            mode == "browser"
+                            or (mode == "auto" and looks_like_interstitial(direct_text))
+                        )
+                    )
+                    if should_render:
+                        direct_evidence = {
+                            "status": result.get("status"),
+                            "final_url": result.get("final_url"),
+                            "content_type": result.get("content_type", ""),
+                            "headers": {
+                                key: value for key, value in (result.get("headers") or {}).items()
+                                if str(key).lower() not in {"set-cookie", "set-cookie2", "authorization", "proxy-authorization"}
+                            },
+                            "response_size": len(direct_body),
+                            "sha256": hashlib.sha256(direct_body).hexdigest() if direct_body else "",
+                            "interstitial_detected": looks_like_interstitial(direct_text),
+                        }
+                        rendered = {}
+                        try:
+                            rendered = capture_in_browser(url)
+                            rendered_type = (rendered.get("content_type") or "").lower()
+                            rendered_body = rendered.get("body") or b""
+                            if not rendered_body or "html" not in rendered_type:
+                                raise BrowserCaptureError("Browser navigation did not produce an HTML document.")
+                            rendered_text = decode_body(rendered_body, rendered_type)
+                            if looks_like_interstitial(rendered_text, rendered.get("title", "")):
+                                raise BrowserCaptureError("The verification/interstitial page remained after normal browser rendering.")
+                            result = {
+                                **result,
+                                **rendered,
+                                "body": rendered_body,
+                                "capture_method": "browser_rendered",
+                                "capture_metadata": {
+                                    "direct_response": direct_evidence,
+                                    "browser": rendered.get("browser", ""),
+                                    "rendered_at": rendered.get("observed_at", ""),
+                                    "requests_seen": rendered.get("requests_seen", []),
+                                    "blocked_requests": rendered.get("blocked_requests", []),
+                                    "page_errors": rendered.get("page_errors", []),
+                                    "visible_text": rendered.get("visible_text", ""),
+                                },
+                                "error": None,
+                            }
+                            content_type = rendered_type
+                        except BrowserCaptureError as exc:
+                            result["error"] = f"Browser rendering failed: {exc}"
+                            result["capture_method"] = "browser_failed"
+                            attempt = rendered or {}
+                            attempt_body = attempt.get("body") or b""
+                            result["capture_metadata"] = {
+                                "direct_response": direct_evidence,
+                                "browser_attempt": {
+                                    "status": attempt.get("status"),
+                                    "final_url": attempt.get("final_url"),
+                                    "content_type": attempt.get("content_type", ""),
+                                    "title": attempt.get("title", ""),
+                                    "observed_at": attempt.get("observed_at", ""),
+                                    "response_size": len(attempt_body),
+                                    "sha256": hashlib.sha256(attempt_body).hexdigest() if attempt_body else "",
+                                    "challenge_detected": attempt.get("challenge_detected", False),
+                                    "blocked_requests": attempt.get("blocked_requests", []),
+                                },
+                            }
                 parsed = {}
                 if result["body"] and (
                     "text/html" in content_type
@@ -1648,6 +1776,7 @@ def register_crawler(app, research_db: Callable, get_site: Callable):
             "max_consecutive_failures": request.form.get("max_consecutive_failures", 3),
             "max_retry_count": request.form.get("max_retry_count", 3),
             "max_crawl_depth": request.form.get("max_crawl_depth", 5),
+            "render_mode": request.form.get("render_mode", "auto"),
             "background_enabled": request.form.get("background_enabled") == "1",
             "obey_robots": request.form.get("obey_robots") == "1",
             "allowed_patterns_json": request.form.get("allowed_patterns", ""),

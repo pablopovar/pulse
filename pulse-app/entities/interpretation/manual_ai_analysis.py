@@ -204,6 +204,15 @@ def _analysis_endpoint(provider: str) -> tuple[str, str]:
     raise RuntimeError(f"Unsupported analysis provider: {provider}")
 
 
+def _openai_supports_reasoning_effort(model: str) -> bool:
+    """Only send reasoning_effort to OpenAI reasoning-model families.
+
+    Standard chat models such as gpt-4.1-mini reject this argument with HTTP 400.
+    """
+    normalized = (model or "").strip().lower()
+    return normalized.startswith(("gpt-5", "o1", "o3", "o4"))
+
+
 def run_analysis(
     source: dict[str, Any],
     model: str,
@@ -246,7 +255,8 @@ def run_analysis(
     }
 
     effort = (reasoning_effort or "").strip().lower()
-    if effort in {"low", "medium", "high"}:
+    supports_effort = provider != "openai" or _openai_supports_reasoning_effort(model)
+    if effort in {"low", "medium", "high"} and supports_effort:
         body["reasoning_effort"] = effort
 
     payload = _http_json(url, method="POST", body=body, api_key=api_key, timeout=240)

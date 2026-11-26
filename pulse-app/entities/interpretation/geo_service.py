@@ -24,6 +24,7 @@ def structured_report(report):
         ),
         "lang": capture.get("lang"),
         "fetched_at": capture.get("fetched_at"),
+        "capture_method": capture.get("capture_method", "http"),
     }
 
     findings = []
@@ -54,5 +55,5 @@ def structured_report(report):
     }
 
 
-def run_audit(url: str, page_type: str = "auto"):
-    return structured_report(build_report(url, page_type))
+def run_audit(url: str, page_type: str = "auto", captured: dict | None = None):
+    return structured_report(build_report(url, page_type, captured=captured))

@@ -354,11 +354,13 @@ def group_root_causes(families: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def data_coverage(data: dict[str, Any]) -> list[dict[str, Any]]:
     inventory = {str(x.get("key") or ""): x for x in data.get("source_inventory") or []}
 
-    def source_state(key: str, label: str, present: bool, detail: str = "", observed_at: str = "") -> dict[str, Any]:
+    def source_state(key: str, label: str, present: bool, detail: str = "", observed_at: str = "", state_override: str = "") -> dict[str, Any]:
         stored = inventory.get(key) or {}
         status_text = str(stored.get("status") or "").lower()
         selected = bool(stored.get("selected"))
-        if "failed" in status_text or "error" in status_text:
+        if state_override:
+            state = state_override
+        elif "failed" in status_text or "error" in status_text:
             state = "failed"
         elif "stale" in status_text:
             state = "stale"
@@ -382,6 +384,21 @@ def data_coverage(data: dict[str, Any]) -> list[dict[str, Any]]:
 
     seo = data.get("seo") or {}
     manual_ai = data.get("manual_ai_source") or data.get("manual_ai") or {}
+    sitemap_rows = data.get("sitemap") or []
+    sitemap_urls = data.get("sitemap_urls") or []
+    sitemap_parse_successes = {"parsed", "valid", "success"}
+    usable_sitemap_sources = [
+        row for row in sitemap_rows
+        if isinstance(row, dict)
+        and not row.get("parse_error")
+        and str(row.get("parse_status") or "").lower() in sitemap_parse_successes
+    ]
+    sitemap_present = bool(sitemap_urls) or bool(usable_sitemap_sources)
+    sitemap_attempted_but_unavailable = bool(sitemap_rows) and not sitemap_present
+    sitemap_detail = (
+        "Sitemap sources were attempted, but none returned a usable inventory."
+        if sitemap_attempted_but_unavailable else ""
+    )
     rows = [
         source_state("gsc", "Google Search Console", bool(seo.get("period_start") and seo.get("period_end")), observed_at=seo.get("period_end") or ""),
         source_state("dataforseo", "DataForSEO", bool(data.get("dataforseo_snapshots")), detail=str(data.get("dataforseo_error") or ""), observed_at=latest(data.get("dataforseo_snapshots") or [], "created_at")),
@@ -389,7 +406,12 @@ def data_coverage(data: dict[str, Any]) -> list[dict[str, Any]]:
         source_state("clarity", "Microsoft Clarity", bool(data.get("clarity")), observed_at=str((data.get("clarity") or {}).get("createdAt") or (data.get("clarity") or {}).get("date") or "")),
         source_state("backlinks", "Backlink authority data", bool(data.get("backlinks") or data.get("ref_domains") or data.get("domain_metrics")), observed_at=(data.get("backlink_summary") or {}).get("createdAt") or (data.get("backlink_summary") or {}).get("date") or (data.get("domain_metrics") or {}).get("checkedAt") or latest(data.get("ref_domains") or [], "fetchedAt")),
         source_state("rank_tracking", "Rank tracking", bool(data.get("rank_tracking")), observed_at=latest(data.get("rank_tracking") or [], "lastCheckedAt")),
-        source_state("sitemap", "Sitemap inventory", bool(data.get("sitemap_urls") or data.get("sitemap")), observed_at=latest(data.get("sitemap_urls") or data.get("sitemap") or [], "lastSeenAt", "fetchedAt", "observed_at")),
+        source_state(
+            "sitemap", "Sitemap inventory", sitemap_present,
+            detail=sitemap_detail,
+            observed_at=latest(sitemap_rows, "observed_at") or latest(sitemap_urls, "lastSeenAt", "fetchedAt", "observed_at"),
+            state_override="failed" if sitemap_attempted_but_unavailable else "",
+        ),
         source_state("manual_ai", "Manual AI Responses", bool(manual_ai.get("available")), observed_at=str(manual_ai.get("run_at_utc") or manual_ai.get("updated_at") or manual_ai.get("created_at") or "")),
     ]
     return rows

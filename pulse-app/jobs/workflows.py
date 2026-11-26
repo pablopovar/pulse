@@ -93,7 +93,7 @@ def reset_audit(run_id, job_id, worker_id):
         con.commit()
 
 
-def audit_pages(domain, page_ids):
+def audit_pages(domain, page_ids, crawl_run_id=None):
     with connect_sqlite(RESEARCH_DB, readonly=True) as con:
         if page_ids:
             placeholders = ",".join("?" for _ in page_ids)
@@ -106,7 +106,35 @@ def audit_pages(domain, page_ids):
                 "SELECT id,url,path FROM site_page WHERE domain=? ORDER BY path COLLATE NOCASE",
                 (domain,),
             ).fetchall()
-    return [dict(row) for row in rows]
+        captures = {}
+        if crawl_run_id is not None:
+            import base64
+            for row in con.execute(
+                """SELECT requested_url,final_url,http_status,content_type,response_headers_json,
+                          response_body,body_retained,capture_method,capture_metadata_json,observed_at
+                   FROM resource_outcome WHERE crawl_run_id=? AND resource_type='html'""",
+                (crawl_run_id,),
+            ):
+                if not row["body_retained"] or not row["response_body"]:
+                    continue
+                try:
+                    html = base64.b64decode(row["response_body"], validate=True).decode("utf-8", errors="replace")
+                    headers = json.loads(row["response_headers_json"] or "{}")
+                    metadata = json.loads(row["capture_metadata_json"] or "{}")
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    continue
+                capture = {
+                    "requested_url": row["requested_url"], "final_url": row["final_url"] or row["requested_url"],
+                    "status_code": row["http_status"], "content_type": row["content_type"],
+                    "headers": headers, "html": html, "capture_method": row["capture_method"],
+                    "fetched_at": row["observed_at"], "capture_metadata": metadata,
+                }
+                captures[row["requested_url"]] = capture
+                captures[row["final_url"]] = capture
+        result_rows = [dict(row) for row in rows]
+        for page in result_rows:
+            page["_capture"] = captures.get(page["url"])
+        return result_rows
 
 
 def run_audit(job, worker_id):
@@ -119,7 +147,7 @@ def run_audit(job, worker_id):
     if status in {"completed", "partial"}:
         return result(status, audit_run_id=run_id)
     reset_audit(run_id, job["id"], worker_id)
-    pages = audit_pages(p["domain"], p.get("page_ids") or [])
+    pages = audit_pages(p["domain"], p.get("page_ids") or [], p.get("crawl_run_id"))
     if not pages:
         raise RuntimeError(
             "No site pages are available to audit. Run page discovery before the audit."
@@ -238,6 +266,10 @@ def run_report_refresh(job, worker_id):
                 "selected_urls": selected_urls,
                 "follow_links": not bool(selected_urls),
                 "crawl_mode": "initial",
+                # Operator-captured browser evidence is passed through the same
+                # durable crawl, audit, snapshot, and export pipeline as HTTP
+                # captures. The crawler validates the URL and bounded payload.
+                "browser_captures": p.get("browser_captures") or {},
             },
         },
         worker_id,
@@ -264,6 +296,7 @@ def run_report_refresh(job, worker_id):
               AND (sp.url=cp.final_url OR sp.url=cp.url)
             WHERE cp.crawl_run_id=? AND cp.status_code BETWEEN 200 AND 399
               AND cp.resource_type='html'
+              AND COALESCE(cp.failure_kind,'')=''
             """,
             (domain, crawl["result_ref"]["crawl_run_id"]),
         ).fetchall()
@@ -302,7 +335,8 @@ def run_report_refresh(job, worker_id):
         }
 
     audit = run_audit(
-        {**job, "payload": {"domain": domain, "scope": "report", "page_ids": page_ids}},
+        {**job, "payload": {"domain": domain, "scope": "report", "page_ids": page_ids,
+                            "crawl_run_id": crawl["result_ref"]["crawl_run_id"]}},
         worker_id,
     )
     if audit["status"] != "completed":
@@ -378,6 +412,10 @@ def run_report_refresh(job, worker_id):
         elif dataforseo_retrieved and data.get("dataforseo_snapshots"):
             source.update(selected=True, status="Retrieved this run", detail="Current DataForSEO results are included in this observation.")
     data["manual_ai_source"] = manual_ai_source_for_report(RESEARCH_DB, domain)
+    # Preserve the operator-declared collection method in the immutable
+    # observation so the HTML report and each export can explain exactly how
+    # browser-captured evidence entered Pulse.
+    data["collection_provenance"] = p.get("collection_provenance") or {}
 
     report_id = create_report_session(
         RESEARCH_DB, domain, data, execution_run_id=rid, publish=False,

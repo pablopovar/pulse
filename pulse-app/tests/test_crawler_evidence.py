@@ -22,13 +22,17 @@ def test_resource_outcome_retains_bounded_text_and_keeps_binary_metadata(tmp_pat
             requested_url="https://example.com/large.txt", status=200,
             headers={"content-type": "text/plain"}, body=b"x" * (MAX_RETAINED_BODY_BYTES + 1),
         )
+        text.update({"capture_method": "browser_rendered", "capture_metadata": {"browser": "Chromium / Playwright"}})
         persist_resource_outcome(con, crawl_run_id=None, domain="example.com", outcome=text)
         persist_resource_outcome(con, crawl_run_id=None, domain="example.com", outcome=binary)
         persist_resource_outcome(con, crawl_run_id=None, domain="example.com", outcome=oversized)
+        browser = con.execute("SELECT capture_method,capture_metadata_json FROM resource_outcome WHERE requested_url='https://example.com/a.json'").fetchone()
         rows = con.execute("SELECT requested_url,resource_type,body_retained,response_body,reason FROM resource_outcome ORDER BY requested_url").fetchall()
     assert rows[0]["resource_type"] == "json" and rows[0]["body_retained"] == 1
     assert rows[1]["resource_type"] == "pdf" and rows[1]["body_retained"] == 0
     assert rows[2]["body_retained"] == 0 and rows[2]["reason"] == "body_over_size_limit"
+    assert browser["capture_method"] == "browser_rendered"
+    assert '"browser":"Chromium / Playwright"' in browser["capture_metadata_json"]
 
 
 def test_expired_lease_is_requeued_with_event_and_frontier_recovery(tmp_path):

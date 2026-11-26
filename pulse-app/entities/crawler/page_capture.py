@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -135,18 +136,27 @@ def _robots_blocks(robots_text: str, path: str) -> bool:
     return False
 
 
-def capture_page(raw_url: str, selected_page_type: str = "auto") -> dict[str, Any]:
+def capture_page(raw_url: str, selected_page_type: str = "auto", *, captured: dict[str, Any] | None = None) -> dict[str, Any]:
     url = normalize_url(raw_url)
     user_agent = "PersonalGeoAeoAuditor/1.0 (+local evidence-grounded audit)"
-    try:
-        response = safe_fetcher.get(
-            url,
-            headers={"User-Agent": user_agent},
-            max_response_bytes=5 * 1024 * 1024,
-            allowed_content_types={"text/html", "application/xhtml+xml"},
+    if captured and captured.get("html") is not None:
+        response = SimpleNamespace(
+            status_code=int(captured.get("status_code") or 200),
+            url=str(captured.get("final_url") or url),
+            headers={str(k).lower(): str(v) for k, v in (captured.get("headers") or {}).items()},
+            text=str(captured.get("html") or ""),
+            history=list(captured.get("history") or []),
         )
-    except SafeFetchError as exc:
-        raise ValueError(f"Unable to safely fetch the URL: {exc}") from exc
+    else:
+        try:
+            response = safe_fetcher.get(
+                url,
+                headers={"User-Agent": user_agent},
+                max_response_bytes=5 * 1024 * 1024,
+                allowed_content_types={"text/html", "application/xhtml+xml"},
+            )
+        except SafeFetchError as exc:
+            raise ValueError(f"Unable to safely fetch the URL: {exc}") from exc
 
     content_type = response.headers.get("content-type", "")
     if "html" not in content_type.lower():
@@ -295,5 +305,7 @@ def capture_page(raw_url: str, selected_page_type: str = "auto") -> dict[str, An
         "landmarks": {name: len(visible.find_all(name)) for name in ("main", "nav", "header", "footer", "article", "aside")},
         "page_type": page_type,
         "social_links": social_links,
-        "fetched_at": datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC"),
+        "fetched_at": (captured or {}).get("fetched_at") or datetime.now(timezone.utc).strftime("%B %d, %Y at %H:%M UTC"),
+        "capture_method": (captured or {}).get("capture_method", "http"),
+        "capture_metadata": (captured or {}).get("capture_metadata", {}),
     }

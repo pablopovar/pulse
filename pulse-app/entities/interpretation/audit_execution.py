@@ -150,7 +150,11 @@ def run_audit_pages(
     errors: list[str] = []
     for page in pages:
         try:
-            report = run_geo_aeo_audit(page["url"])
+            capture = page.get("_capture")
+            report = (
+                run_geo_aeo_audit(page["url"], captured=capture)
+                if capture else run_geo_aeo_audit(page["url"])
+            )
             store_structured_audit(
                 db_path, domain, run_id, page["id"], page["url"], report,
                 job_id=job_id, worker_id=worker_id,

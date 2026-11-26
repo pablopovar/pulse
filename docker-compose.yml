@@ -46,6 +46,7 @@ services:
       - "wowprezi.com:192.168.1.214"
     ports:
       - "127.0.0.1:4018:4018"
+      - "10.77.0.2:4018:4018"
     volumes:
       - opengsc-data:/data/opengsc:ro
       - audit-data:/data/audit
@@ -81,6 +82,23 @@ services:
       - opengsc-data:/data/opengsc:ro
       - audit-data:/data/audit
       - audit-reports:/data/reports
+
+  pulse-renderer:
+    build:
+      context: ./pulse-app
+      dockerfile: Dockerfile.renderer
+    container_name: pulse-renderer
+    environment:
+      PORT: "4020"
+    expose:
+      - "4020"
+    mem_limit: 1536m
+    cpus: 1.5
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4020/health', timeout=2)"]
+      interval: 30s
+      timeout: 4s
+      retries: 3
 
 volumes:
   opengsc-data:
